@@ -1,0 +1,49 @@
+# 8aPDF automation
+
+A fresh Python/Selenium synchronization implementation for authorized EduSecure class-wide resources and the existing 8aPDF Supabase Edge gateway. **Pre-production candidate**: offline tests passed; live selectors, OIDC allowlisting, backend idempotency and real history coverage require audit before activation. See [SETUP_REQUIRED.md](SETUP_REQUIRED.md).
+
+## Architecture
+
+`worker_loop.py` → isolated subprocess `runner.py` → `sync.py` → fresh browser (`browser.py`) → adaptive scanner (`message_scanner.py`) → complete-detail attachment discovery (`attachment_extractor.py`) → validated PDF or deterministic announcement pipeline → `supabase_gateway.py` → confirmed publication → local state/report → optional append-only Drive backup. Discovery, opening and attachment scan state are independent of final publication. Each attempted message is reported or left discoverable/retryable. Existing legacy gateway actions are reused, not Firebase transports or hardcoded credentials.
+
+## Local setup
+
+Use Linux/WSL with Python 3.12 and installed Chrome. `python -m venv .venv`, `source .venv/bin/activate`, `python -m pip install -r requirements.txt`. `python -m unittest discover -v` and `python -m py_compile *.py` are offline, no real portal or database writes. Run the real integration via GitHub Actions OIDC; a plain local shell cannot request an Actions OIDC token. Do not export a service-role key to work around this. For an authorized local diagnostic environment only, `LOCAL_SENSITIVE_DIAGNOSTICS=1` enables screenshots and HTML on failed opens; treat them as sensitive and delete when done.
+
+## Environment
+
+See SETUP_REQUIRED.md for all required/optional GitHub secrets and OIDC setup. Other configuration: `SYNC_MODE` (default audit), `SYNC_ENABLE_PUBLISH` (default off), `SYNC_RUNTIME` (default .runtime), `RECOVERY_DAYS` (7), `MAX_PDF_BYTES` (12 MiB), `EDUSECURE_ALLOWED_HOSTS` (explicit allowlist), `GROQ_MODEL`, `WORKER_DURATION_MINUTES` (300), `WORKER_INTERVAL_SECONDS` (300), `WORKER_CYCLE_TIMEOUT_SECONDS` (1080), `GDRIVE_BACKUP_PDFS` (off). Use secrets only for credentials. Never log raw exceptions or tokens; cache only minimal source locators and hashes.
+
+## Supabase contract
+
+`POST /functions/v1/edusecure-sync` with short-lived GitHub OIDC bearer, audience `8apdf-supabase-sync`. Supported actions verified in legacy client: `health`, `listMaterials`, `listAnnouncements`, `insertMaterial`, `publishAnnouncement`. Reads and writes require `ok: true`; writes require `inserted` or `duplicate` plus an identity match (response record or read-back). Ambiguous HTTP timeouts cause an inventory read before another cycle may retry. Deterministic canonical URL IDs retain legacy material compatibility; exact detail identifiers or full-detail evidence yield announcement IDs. Legacy preview IDs are checked with original-message evidence. Same content hash under different URLs is locally tracked, but cross-run SHA guarantees after cache loss require a backend digest index. No data deletion, schema alteration or public-key write authorization occurs. Verify database-side uniqueness and source ID mapping before activation.
+
+## Modes
+
+* `audit`: scan sections/history and compare with inventory; no writes or Groq calls; isolated state; report missing identities. Unverified sections or failed opens make the audit incomplete.
+* `normal`: scan available sections, open new/unresolved messages plus a seven-day recovery window; process due retries; every 24 cycles attempt full reconciliation. The five-minute interval is best effort, not a promise when a cycle is slow.
+* `full`: reopen all available messages regardless of age and publish only missing identities if enabled. Scroll caps, missing sections, unresolved attachments or timeouts are failures, not successful reconciliations.
+* `retry`: process due queued items without starting a history scan. Backoff is exponential with jitter. Eight failed attempts put the item in permanently_failed for manual review; nothing is discarded. AI retries obtain metadata from already-published approved messages; validated updates stay pending_backend_update because the legacy gateway has no verified update action.
+
+The workflow has manual dispatch, relevant push validation and independent five-minute scheduled watchdog. Normal worker duration is roughly five hours. GitHub schedule is best effort, and cache durability is not guaranteed after abrupt runner loss. Concurrency prevents overlapping new-repo jobs, not overlapping legacy jobs. A workflow cannot guarantee exactly five-minute coverage.
+
+## Recovery and reports
+
+Runtime files: message_state.json, attachment_state.json, retry_queue.json, sync_cursor.json, sync_report.json, failed_items.json, locks/sync.lock. Atomic temp write, flush, fsync and replace. State corruption fails closed rather than silently resetting. Retry locator deliberately stores source hashes and exact detail URL, not raw unreviewed student text. Failed/ambiguous messages remain pending; permanent entries need a human to correct the underlying cause, then reset status/attempt count/next_attempt in a securely restored queue. Unfinished discovered items are reprocessed. Browser crashes/timeouts do not advance unconfirmed records; next cycle starts a fresh browser. If cache is lost, full reconciliation against Supabase recovers discoverable records, not necessarily historical messages removed from the portal.
+
+Inspect Actions step summary and seven-day JSON report artifact; local `.runtime/sync_report.json` includes counters, failures, warnings, bottom state and missing identities. The worker aggregates per-cycle counts (not globally unique record counts). No raw message text, credentials or screenshots are in report artifacts. The workflow summary truncates long lists; artifact retains complete lists. Optional Drive backup only follows confirmed insertions, appends snapshots and never replaces/deletes an existing backup. Binary backup is opt-in and revalidates approved host, redirects, size and PDF signature. Drive failure does not undo database inserts.
+
+## Manual dispatch
+
+Actions → 8aPDF automation → Run workflow → select mode, or `gh workflow run sync.yml --repo nullreaperexe-cloud/8apdf-automation -f mode=audit`. Read SETUP_REQUIRED.md before toggling publishing. Workflow initially runs validation only on push/schedule until explicitly enabled.
+
+## Troubleshooting
+
+* Login: confirm authorized credentials in repository secrets, Chrome availability, page layout and login selectors. Do not print credentials, cookies or page HTML. If MFA or CAPTCHA is present, stop and use an approved login integration.
+* Missing PDFs: examine section_not_verified, incomplete bottom, open failures and attachment errors; compare exact card and attachment counts to EduSecure in audit. Add only approved hosts; check actual redirect behavior, attachment click selectors and whether the source PDF URL is usable by the library. Scanned/image-only or oversized PDF files require manual review; they are not silently published. Data/blob-only attachments without a verified durable HTTP URL stay pending. No OCR or private file hosting was added.
+* Duplicate safety: compare audit against inventory, verify Edge unique constraints and ID mapping; mocked timeout test confirms no blind repeated POST. Content hashes only cover verified fetched bytes and are not authoritative across lost cache. Identical no-ID cards with identical detail and attachments cannot be distinguished without an additional source identifier. Legacy-ID collisions must be reviewed.
+* AI: fallback titles preserve school evidence; no new chapter names are invented. No verified backend AI-update action exists; pending suggestions remain in local state until such a contract is implemented.
+
+## Verification status
+
+19 offline tests cover IDs, same-date distinction, multiple attachment extraction, URL canonicalization, invalid PDFs, confirmed duplicates/timeouts, Groq fallback, privacy filters, atomic state, backoff, scrolling, same-URL detail detection, failed opening, full/audit modes and reporting. Compilation and YAML parsing passed locally on Python 3.13; Python 3.12 and Selenium/Chrome integration are configured for CI but not executed in this environment. Complete legacy cloning and production integration were unavailable; the legacy gateway and selected source files/functions were inspected through GitHub. No production data was touched.
