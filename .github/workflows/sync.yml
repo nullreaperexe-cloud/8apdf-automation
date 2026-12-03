@@ -1,0 +1,111 @@
+name: 8aPDF automation
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Sync mode (audit is read-only)
+        type: choice
+        options: [audit, normal, full, retry]
+        default: audit
+  schedule:
+    - cron: '2-59/5 * * * *'
+  push:
+    branches: [main]
+    paths: ['**.py', 'requirements.txt', '.github/workflows/sync.yml']
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: 8apdf-edusecure-single-worker
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: |
+          python -m py_compile *.py
+          python -m unittest discover -v
+          python -c "import yaml; yaml.safe_load(open('.github/workflows/sync.yml'))"
+  sync:
+    needs: validate
+    # Private repo only. Schedule is the independent successor/watchdog.
+    if: ${{ github.event.repository.private && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.SYNC_ENABLE_PUBLISH == '1') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      SYNC_MODE: ${{ inputs.mode || 'normal' }}
+      SYNC_ENABLE_PUBLISH: ${{ vars.SYNC_ENABLE_PUBLISH }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_OIDC_AUDIENCE: ${{ vars.SUPABASE_OIDC_AUDIENCE || '8apdf-supabase-sync' }}
+      EDUSECURE_USERNAME: ${{ secrets.EDUSECURE_USERNAME }}
+      EDUSECURE_PASSWORD: ${{ secrets.EDUSECURE_PASSWORD }}
+      EDUSECURE_PRIVATE_STUDENT_NAMES: ${{ secrets.EDUSECURE_PRIVATE_STUDENT_NAMES }}
+      EDUSECURE_ALLOWED_HOSTS: ${{ vars.EDUSECURE_ALLOWED_HOSTS || 'edusecure.org,www.edusecure.org' }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GDRIVE_BACKUP_OAUTH_JSON: ${{ secrets.GDRIVE_BACKUP_OAUTH_JSON }}
+      GDRIVE_BACKUP_CLIENT_ID: ${{ secrets.GDRIVE_BACKUP_CLIENT_ID }}
+      GDRIVE_BACKUP_CLIENT_SECRET: ${{ secrets.GDRIVE_BACKUP_CLIENT_SECRET }}
+      GDRIVE_BACKUP_REFRESH_TOKEN: ${{ secrets.GDRIVE_BACKUP_REFRESH_TOKEN }}
+      GDRIVE_BACKUP_FOLDER_ID: ${{ secrets.GDRIVE_BACKUP_FOLDER_ID }}
+      WORKER_DURATION_MINUTES: '300'
+      WORKER_INTERVAL_SECONDS: '300'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: browser-actions/setup-chrome@v1
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNC_MODE != 'audit' }}
+        with:
+          path: |
+            .runtime/message_state.json
+            .runtime/attachment_state.json
+            .runtime/retry_queue.json
+            .runtime/failed_items.json
+            .runtime/sync_cursor.json
+          key: state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-v1-
+      - name: Verify OIDC and read-only inventory
+        run: python -c "import supabase_gateway as g; g.health(); print('PDF count:',len(g.inventory('listMaterials'))); print('Announcement count:',len(g.inventory('listAnnouncements')))"
+      - name: Sync worker
+        run: python -u worker_loop.py
+      - uses: actions/cache/save@v4
+        if: ${{ always() && env.SYNC_MODE != 'audit' }}
+        with:
+          path: |
+            .runtime/message_state.json
+            .runtime/attachment_state.json
+            .runtime/retry_queue.json
+            .runtime/failed_items.json
+            .runtime/sync_cursor.json
+          key: state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Report summary
+        if: always()
+        run: |
+          echo '### 8aPDF synchronization' >> "$GITHUB_STEP_SUMMARY"
+          if [ -f .runtime/sync_report.json ]; then
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            python -c "import json; r=json.load(open('.runtime/sync_report.json')); r['failures']=r['failures'][:50]; r['missing_items']=r['missing_items'][:50]; print(json.dumps(r,indent=2))" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No cycle report: inspect setup or health-check step.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sync-report-${{ github.run_id }}
+          path: .runtime/sync_report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

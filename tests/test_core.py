@@ -1,0 +1,71 @@
+import unittest,tempfile,os,json
+from pathlib import Path
+from unittest.mock import patch,Mock
+import requests
+import message_scanner as s,attachment_extractor as a,pdf_pipeline as p,announcement_pipeline as ann,supabase_gateway as g
+from metadata import private
+from state_store import State,atomic_write
+from retry_queue import Queue,backoff
+from reports import Report
+from sync import eligible,confirm,process
+
+class Core(unittest.TestCase):
+    def test_id(self):
+        self.assertEqual(s.identity({'url':'https://edusecure.org/Announcement.aspx?Id=12'}),s.identity({'url':'https://edusecure.org/Announcement.aspx?Id=12&x=2'}))
+    def test_same_date(self):
+        a={'date':'2026-12-03','detail':'Math homework','attachments':[]};b={**a,'detail':'Science homework'};self.assertNotEqual(s.identity(a),s.identity(b))
+    def test_multiple_attachments(self):
+        nodes=[{'selector':'#a','label':'Attachment','attrs':['/one.pdf']},{'selector':'#b','label':'Download','attrs':["window.open('/two.pdf')"]},{'selector':'#c','label':'Attachment','attrs':['/one.pdf']}]
+        self.assertEqual(len(a.candidates(nodes,'https://edusecure.org/page')),2)
+    def test_canonical_url(self):self.assertEqual(g.canonical_url('https://EDUSECURE.org:443/test.pdf?Id=1#page=2'),'https://edusecure.org/test.pdf?Id=1')
+    def test_invalid_pdf(self):
+        with self.assertRaises(p.InvalidPDF):p.validate_pdf(b'<html>login</html>')
+        self.assertEqual(len(p.validate_pdf(b'%PDF-1.7')),64)
+    def test_duplicate(self):
+        record={'id':'x','pdf_url':'https://edusecure.org/a.pdf'}
+        with patch.object(g,'inventory',side_effect=[[record],[]]),patch.object(g,'call') as call:
+            self.assertEqual(g.Gateway().publish('pdf',record),'duplicate');call.assert_not_called()
+    def test_timeout_safety(self):
+        record={'id':'x','pdf_url':'https://edusecure.org/a.pdf'}
+        with patch.object(g,'inventory',side_effect=[[],[],[record],[]]),patch.object(g,'call',side_effect=requests.Timeout) as call:
+            self.assertEqual(g.Gateway().publish('pdf',record),'duplicate');call.assert_called_once()
+    def test_unconfirmed_write(self):
+        record={'id':'x','pdf_url':'https://edusecure.org/a.pdf'}
+        with patch.object(g,'inventory',side_effect=[[],[]]),patch.object(g,'call',return_value={'ok':True}):
+            with self.assertRaises(RuntimeError):g.Gateway().publish('pdf',record)
+    def test_groq_fallback(self):
+        msg={'id':'x','date':'2026-12-03','text':'Science homework for all students','detail':'Read chapter 2'}
+        with patch.dict(os.environ,{'GROQ_API_KEY':'dummy'}),patch.object(ann.requests,'post',side_effect=requests.Timeout):
+            row=ann.build(msg,[]);self.assertEqual(row['ai_status'],'pending');self.assertTrue(row['title']);self.assertEqual(row['original_message'],msg['text'])
+    def test_private(self):
+        self.assertTrue(private('Your child was absent'));self.assertFalse(private('All students: complete homework'))
+    def test_atomic(self):
+        with tempfile.TemporaryDirectory() as t:
+            f=Path(t)/'x.json';atomic_write(f,{'x':1});atomic_write(f,{'x':2});self.assertEqual(json.loads(f.read_text()),{'x':2});self.assertEqual(list(Path(t).iterdir()),[f])
+    def test_backoff(self):
+        self.assertGreater(backoff(3),backoff(2))
+        with tempfile.TemporaryDirectory() as t:
+            q=Queue(State(t));q.fail('id','message',RuntimeError('secret'),{});self.assertEqual(q.due(),{});self.assertNotIn('secret',json.dumps(q.state.data))
+    def test_bottom(self):
+        pr=s.ScrollProgress();m={'top':90,'height':100,'client':10};self.assertFalse(pr.update(m,1));self.assertFalse(pr.update(m,0));self.assertFalse(pr.update(m,0));self.assertTrue(pr.update(m,0))
+    def test_no_progress(self):
+        pr=s.ScrollProgress();m={'top':30,'height':100,'client':10}
+        for i in range(10):self.assertFalse(pr.update(m,0))
+        self.assertGreaterEqual(pr.stalled,8)
+    def test_detail_without_url_change(self):
+        old={'url':'same','body':'dashboard','detail':False,'cards':4};new={'url':'same','body':'Message details: homework','detail':True,'cards':0};self.assertTrue(s.detail_detect(old,new,'homework'));self.assertFalse(s.detail_detect(old,old,'homework'))
+    def test_failed_open_retry(self):
+        card={'key':'abc','section':'Dashboard','offset':0,'card':'#x','text':'School circular','url':'https://edusecure.org/Announcement.aspx?Id=1'}
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}),patch('sync.browser.section',return_value=True),patch('sync.scan.metrics'),patch('sync.scan.cards',return_value=[]),patch('sync.scan.open_card',side_effect=s.OpenFailed),patch('sync.browser.diagnostics'):
+            st=State(t);r=Report('normal');process(Mock(),card,Mock(),st,Queue(st),r,'normal');self.assertEqual(st.data['message_state']['abc']['status'],'retry_pending');self.assertIn('abc',st.data['retry_queue'])
+    def test_full(self):
+        with tempfile.TemporaryDirectory() as t:
+            st=State(t);c={'key':'old','date':'2000-01-01'};st.transition('old','duplicate');self.assertFalse(eligible(c,'normal',st));self.assertTrue(eligible(c,'full',st))
+    def test_audit(self):
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}):
+            st=State(t);r=Report('audit');gateway=Mock();gateway.find.return_value=None;self.assertEqual(confirm(gateway,'announcement',{'id':'x'},'audit',st,r),'missing');gateway.publish.assert_not_called();self.assertEqual(len(r.data['missing_items']),1)
+    def test_report(self):
+        with tempfile.TemporaryDirectory() as t:
+            st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)
+
+if __name__=='__main__':unittest.main()
