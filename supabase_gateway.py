@@ -61,6 +61,13 @@ class Gateway:
     def refresh(self):
         self.rows={'pdf':inventory('listMaterials'),'announcement':inventory('listAnnouncements')}
     def find(self,kind,record): return next((r for r in self.rows[kind] if match(r,record,kind)),None)
+    def update_metadata(self,kind,old,copy,model):
+        result=call('updateCardMetadata',kind=kind,id=old['id'],expected_title=old.get('title'),expected_description=old.get('description'),title=copy['title'],description=copy['description'],ai_model=model)
+        row=result.get('record')
+        if result.get('updated') is True and isinstance(row,dict) and row.get('id')==old['id'] and row.get('title')==copy['title'] and row.get('description')==copy['description']:
+            old.update(row);return True
+        if result.get('skipped') is True:return False
+        raise RuntimeError('Metadata update not confirmed')
     def publish(self,kind,record):
         if self.find(kind,record): return 'duplicate'
         # Refresh before each write so another completed writer is visible.

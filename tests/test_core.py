@@ -133,6 +133,25 @@ class Core(unittest.TestCase):
     def test_detail_id(self):
         self.assertTrue(s.has_detail_id('https://edusecure.org/Announcement.aspx?Id=123'))
         self.assertFalse(s.has_detail_id('https://edusecure.org/Announcement.aspx'))
+    def test_card_metadata_rewrite(self):
+        import card_metadata as cm
+        evidence='Science tests for reference. Read chapter 2.'
+        self.assertEqual(cm.validate({'title':'Science Test Revision','description':'Review the science tests and read chapter 2.'},evidence)['title'],'Science Test Revision')
+        self.assertIsNone(cm.validate({'title':'Science Dec 04, 2026','description':'Review the science tests.'},evidence))
+        self.assertIsNone(cm.validate({'title':'Science Test Revision','description':'Read chapter 9 for science.'},evidence))
+    def test_clean_card_fallback(self):
+        import card_metadata as cm
+        row=cm.fallback('Circular\nDec 04, 2026\nDear students PFA PDF of Science tests for your reference.\nRegards\nScience Teacher\nPay Now Class Test Circular')
+        self.assertEqual(row['title'],'Science Tests')
+        self.assertNotIn('Pay Now',row['description'])
+        self.assertNotIn('Dec 04',row['description'])
+    def test_metadata_ai_json(self):
+        import card_metadata as cm
+        response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
+        response.json.return_value={'choices':[{'message':{'content':'{"title":"Science Test Revision","description":"Review the science tests."}'}}]}
+        with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(cm.requests,'post',return_value=response):
+            copy,status,_=cm.generate('Science tests for reference')
+            self.assertEqual(status,'complete');self.assertEqual(copy['title'],'Science Test Revision')
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

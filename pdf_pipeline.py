@@ -5,6 +5,7 @@ from config import allowed_url,MAX_BYTES
 from metadata import norm,sha,subject,title,private
 from supabase_gateway import canonical_url
 from reports import now
+from card_metadata import fallback
 
 class InvalidPDF(ValueError):
     def __init__(self,code):
@@ -48,10 +49,10 @@ def build(url,data,message,order=0,enhance=False):
     # Image-only PDFs cannot be automatically privacy-reviewed; require manual review.
     if not norm(evidence): raise InvalidPDF('pdf_text_unavailable_manual_review')
     ident='edusecure-'+sha(canonical_url(url))
-    final_title=title(evidence+'\n'+original,'Study Material')
+    copy=fallback(original,detail,evidence,'pdf');final_title=copy['title']
     if enhance:
         from announcement_pipeline import ai_title
         generated,status,_=ai_title(final_title)
         if generated:final_title=generated
         print('    PDF title evidence validation: '+status,flush=True)
-    return {'id':ident,'title':final_title,'subject':subject(original+' '+evidence),'description':original or detail,'pdf_url':url,'source_date':message['date']+'T00:00:00Z' if message['date'] else None,'order':order,'created_at':now()},digest
+    return {'id':ident,'title':final_title,'subject':subject(original+' '+evidence),'description':copy['description'],'pdf_url':url,'source_date':message['date']+'T00:00:00Z' if message['date'] else None,'order':order,'created_at':now()},digest

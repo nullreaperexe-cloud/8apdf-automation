@@ -41,11 +41,11 @@ jobs:
         run: |
           python - <<'PY'
           import os
-          from announcement_pipeline import ai_title
+          from card_metadata import generate
           if not os.getenv('CLOUDFLARE_API_TOKEN') or not os.getenv('CLOUDFLARE_ACCOUNT_ID'):
               print('Cloudflare credentials not configured; deterministic fallback remains available')
           else:
-              title, status, _ = ai_title('Science homework for all students')
+              copy, status, _ = generate('Science homework: Read chapter 2.')
               print('Cloudflare synthetic test:', status)
               if status != 'complete':
                   print('::warning::Cloudflare title validation unsuccessful; deterministic fallback remains available')
@@ -126,7 +126,7 @@ jobs:
               print(f"**Mode:** {r['mode']}  |  **Cycles:** {r['cycles']}  |  **Failures:** {len(r['failures'])}")
               print('| Metric | Count |')
               print('|---|---:|')
-              for label,key in [('Messages discovered','source_messages_discovered'),('Messages opened','source_messages_opened'),('Records audited','records_audited'),('PDFs uploaded','pdf_uploaded'),('Announcements uploaded','announcements_created'),('Existing PDFs','pdf_duplicates'),('Existing announcements','announcement_duplicates'),('Private notices blocked','private_messages_skipped'),('Messages failed','source_messages_failed'),('Pending retries','remaining_retry_items')]:
+              for label,key in [('Messages discovered','source_messages_discovered'),('Messages opened','source_messages_opened'),('Records audited','records_audited'),('Cards polished','metadata_updated'),('PDFs uploaded','pdf_uploaded'),('Announcements uploaded','announcements_created'),('Existing PDFs','pdf_duplicates'),('Existing announcements','announcement_duplicates'),('Private notices blocked','private_messages_skipped'),('Messages failed','source_messages_failed'),('Pending retries','remaining_retry_items')]:
                   print(f"| {label} | {r.get(key,0)} |")
               print(f"\n**Missing in audit:** {len(r.get('missing_items',[]))}  |  **All sections bottom confirmed:** {r.get('dashboard_bottom_confirmed',False)}")
               if r.get('failures'):

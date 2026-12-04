@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from config import MODE,MODES,ROOT,publishing,RECOVERY_DAYS,allowed_url
 from metadata import private,sha,norm
+import card_metadata
 from state_store import State,lock
 from retry_queue import Queue
 from reports import Report,now
@@ -43,7 +44,7 @@ def eligible(card,mode,state):
     return True
 
 
-def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None):
+def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None,repair=None):
     key=record['id']; report.inc('records_audited'); found=gateway.find(kind,record)
     if found: result='duplicate'
     elif kind=='pdf' and digest:
@@ -58,11 +59,29 @@ def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None):
         log(f'    [AUDIT] {kind.upper()} | missing -> uploading now')
         if enhance is not None:enhance(record)
         result=gateway.publish(kind,record)
+    if result=='duplicate' and found and repair is not None and publishing(mode):repair(found)
     count={'pdf':{'inserted':'pdf_uploaded','duplicate':'pdf_duplicates'},'announcement':{'inserted':'announcements_created','duplicate':'announcement_duplicates'}}[kind][result]
     report.inc(count)
     log(f'    [OK] {kind.upper()} | {"uploaded" if result=="inserted" else "already on website"} | Supabase confirmed')
     if kind=='pdf' and publishing(mode):state.set('attachment_state',key,{'status':result,'sha256':digest,'record_id':(found or {}).get('id',key)})
     return result
+
+def repair_card(gateway,kind,found,generate,state,report):
+    # Revisit existing metadata once per successful AI rewrite, never insert duplicates.
+    ident=found.get('id')
+    if not ident or not (str(ident).startswith('edusecure-') or (kind=='pdf' and 'edusecure' in str(found.get('source','')).lower())):return
+    key='card-copy-v2:'+kind+':'+str(ident)
+    fingerprint=sha(norm(found.get('title'))+'|'+norm(found.get('description')))
+    if state.data['sync_cursor'].get(key)==fingerprint:return
+    if kind=='announcement' and (found.get('published') is not True or private(found.get('original_message',''),found.get('description',''))):return
+    copy,status,model=generate()
+    if status!='complete':return
+    if private(copy['title'],copy['description']):return
+    updated=gateway.update_metadata(kind,found,copy,model)
+    if updated:
+        report.inc('metadata_updated')
+        log('    [OK] '+kind.upper()+' | existing card polished')
+        state.set('sync_cursor',key,sha(norm(copy['title'])+'|'+norm(copy['description'])))
 
 def process(driver,card,gateway,state,queue,report,mode,in_section=False):
     key=card['key']; state.transition(key,'discovered',locator=locator(card)); report.save(state)
@@ -109,11 +128,12 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                         # Preserve the original stable EduSecure URL rather than expiring redirect URLs.
                         record,digest=pdf.build(url,data,message,max([int(r.get('order') or 0) for r in gateway.rows['pdf']]+[0])+1,enhance=False)
                         if record is None:report.inc('private_messages_skipped');continue
+                        def generate_pdf():
+                            return card_metadata.generate(original,detail,pdf.pdf_text(data),'pdf')
                         def enhance_pdf(row):
-                            generated,status,_=announcement.ai_title(row['title'])
-                            if generated:row['title']=generated
-                            trace('    PDF title validation: '+status)
-                        outcomes.append(confirm(gateway,'pdf',record,mode,state,report,digest,enhance=enhance_pdf))
+                            copy,status,_=generate_pdf();row.update(copy)
+                            trace('    PDF metadata: '+status)
+                        outcomes.append(confirm(gateway,'pdf',record,mode,state,report,digest,enhance=enhance_pdf,repair=lambda found:repair_card(gateway,'pdf',found,generate_pdf,state,report)))
                     elif 'pdf' in ctype.lower() or '.pdf' in urlsplit(url).path.lower() or 'html' in ctype.lower() or data.lstrip().lower().startswith((b'<html',b'<!doctype')):
                         raise pdf.InvalidPDF('html_or_non_pdf_response')
                     else:nonpdf.append(url)
@@ -125,11 +145,11 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                 trace('    Preparing announcement metadata')
                 record=announcement.build(message,nonpdf,'audit')
                 if record:
+                    def generate_announcement():return card_metadata.generate(original,detail)
                     def enhance_announcement(row):
-                        generated,status,model=announcement.ai_title(message['text']+'\n'+message['detail'])
-                        if generated:row['title']=generated
+                        copy,status,model=generate_announcement();row.update(copy)
                         row['ai_status']=status;row['ai_model']=model
-                    result=confirm(gateway,'announcement',record,mode,state,report,enhance=enhance_announcement)
+                    result=confirm(gateway,'announcement',record,mode,state,report,enhance=enhance_announcement,repair=lambda found:repair_card(gateway,'announcement',found,generate_announcement,state,report))
                     outcomes.append(result)
                     if result=='inserted' and record['ai_status']=='pending' and publishing(mode):
                         # Existing gateway exposes insert/duplicate, not metadata update. Preserve fallback and report pending for manual/backend upgrade.

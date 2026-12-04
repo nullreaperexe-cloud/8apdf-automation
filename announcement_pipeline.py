@@ -1,6 +1,7 @@
 import os,re,requests
 from metadata import norm,sha,subject,title,private
 from reports import now
+from card_metadata import fallback
 
 def category(text):
     for name in ['Homework','Classwork','Exam','Holiday','Circular','Notice']:
@@ -41,4 +42,4 @@ def build(message,attachments,mode='normal'):
     result,status,model=ai_title(text) if mode!='audit' else (None,'disabled','')
     ident=message['id']; legacy='edusecure-'+sha(message['date']+'|'+norm(original).lower())[:32]
     stamp=message['date']+'T00:00:00Z' if message['date'] else None
-    return {'id':ident,'source_message_id':ident,'legacy_id':legacy,'title':result or title(original+'\n'+detail,'School Update'),'description':detail or original,'subject':subject(text),'category':category(text),'created_at':stamp or now(),'message_date':stamp,'original_message':original,'attachment_url':attachments[0] if attachments else '', 'has_attachment':bool(attachments),'priority':'normal','ai_model':model,'ai_status':status,'raw':{'detail_text':detail,'attachment_urls':attachments,'sourceMessageId':ident},'published':True}
+    return {'id':ident,'source_message_id':ident,'legacy_id':legacy,'title':result or fallback(original,detail)['title'],'description':fallback(original,detail)['description'],'subject':subject(text),'category':category(text),'created_at':stamp or now(),'message_date':stamp,'original_message':original,'attachment_url':attachments[0] if attachments else '', 'has_attachment':bool(attachments),'priority':'normal','ai_model':model,'ai_status':status,'raw':{'detail_text':detail,'attachment_urls':attachments,'sourceMessageId':ident},'published':True}
