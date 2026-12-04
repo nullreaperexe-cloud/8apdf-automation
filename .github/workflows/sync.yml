@@ -119,6 +119,17 @@ jobs:
           restore-keys: state-v1-
       - name: Connect to 8aPDF database
         run: python -c "import supabase_gateway as g; g.health(); print('PDF count:',len(g.inventory('listMaterials'))); print('Announcement count:',len(g.inventory('listAnnouncements')))"
+      - name: Check Google Drive backup access
+        if: ${{ env.SYNC_MODE != 'audit' }}
+        run: |
+          python - <<'PY'
+          import drive_backup as d
+          try:
+              d.client()
+              print("Google Drive folder access verified")
+          except Exception as exc:
+              print("::warning::Google Drive backup pending: "+getattr(exc,"safe_code",type(exc).__name__))
+          PY
       - name: Sync PDFs, announcements & Drive backups
         run: python -u worker_loop.py
       - name: Save progress for next worker

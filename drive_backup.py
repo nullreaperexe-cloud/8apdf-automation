@@ -45,6 +45,11 @@ class Drive:
         if not self.token:raise BackupError('drive_oauth_token_missing')
         self.headers={'Authorization':'Bearer '+self.token}
         self.folders={}
+    def health(self):
+        info=self.request('GET',API+'/'+self.root,params={'fields':'id,mimeType,trashed,capabilities(canAddChildren)','supportsAllDrives':'true'})
+        if info.get('mimeType')!='application/vnd.google-apps.folder' or info.get('trashed') is True or info.get('capabilities',{}).get('canAddChildren') is False:
+            raise BackupError('drive_folder_not_writable')
+        return True
     def request(self,method,url,**kwargs):
         headers={**self.headers,**kwargs.pop('headers',{})}
         with requests.request(method,url,headers=headers,timeout=(8,60),allow_redirects=False,**kwargs) as r:
@@ -90,7 +95,8 @@ class Drive:
 
 def client():
     global _CACHE
-    if _CACHE is None or time.monotonic()>=_CACHE.expires:_CACHE=Drive()
+    if _CACHE is None or time.monotonic()>=_CACHE.expires:
+        new=Drive();new.health();_CACHE=new
     return _CACHE
 
 def save_record(kind,record,state,data=None,session=None):

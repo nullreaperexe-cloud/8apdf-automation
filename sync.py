@@ -76,6 +76,9 @@ def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None,repai
             if backup_row:
                 drive_backup.confirmed(kind,backup_row,state,Queue(state),report,data=backup_data)
         except Exception as exc:
+            ident=(found or {}).get('id') or record['id']
+            Queue(state).fail('drive-'+kind+'-'+sha(str(ident)),'drive_backup',exc,{'kind':kind,'record_id':ident})
+            report.inc('drive_backup_failed')
             report.warn('drive_confirmation_pending:'+type(exc).__name__)
     return result
 
