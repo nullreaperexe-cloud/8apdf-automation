@@ -289,7 +289,9 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
         if save_record(kind,record,state,data,session):
             report.inc('drive_backed_up')
             print('    [OK] DRIVE | '+kind.upper()+' backed up',flush=True)
-        else:report.inc('drive_already_present')
+        else:
+            report.inc('drive_already_present')
+            print('    [SKIP] DRIVE | '+kind.upper()+' already present',flush=True)
         queue.clear(key)
     except Exception as exc:
         queue.fail(key,'drive_backup',exc,{'kind':kind,'record_id':ident})

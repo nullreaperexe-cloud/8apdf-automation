@@ -78,7 +78,7 @@ jobs:
     env:
       SYNC_MODE: ${{ inputs.mode || (vars.SYNC_ENABLE_PUBLISH != '0' && 'normal') || 'audit' }}
       SYNC_ENABLE_PUBLISH: ${{ vars.SYNC_ENABLE_PUBLISH || '1' }}
-      SYNC_VERBOSE: '0'
+      SYNC_VERBOSE: '1'
       PUBLIC_SAFE_LOGS: '1'
       LOCAL_SENSITIVE_DIAGNOSTICS: '0'
       SUPABASE_URL: https://xudhjwojgxblbsebkzso.supabase.co

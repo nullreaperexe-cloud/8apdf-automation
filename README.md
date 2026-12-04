@@ -74,3 +74,5 @@ Each publishing cycle checks the existing Supabase inventory against actual pagi
 
 ### Unified public/private worker
 Use the main Library Sync workflow for either visibility. It authenticates with repository-scoped signed GitHub OIDC, like the legacy worker, and exports only numeric reports. Plaintext runtime caches are not used. Optional SYNC_STATE_KEY enables encrypted cross-worker recovery; otherwise Supabase and Drive are the source of truth. See PUBLIC_SETUP.md for historical exposure review and main-branch security. Existing cards retain their exact stored metadata; Drive reconciliation and Dashboard-only scan are unchanged.
+
+Public worker live logs now forward only allowlisted operational lines (dashboard progress, attachment count, duplicate/upload results, Drive backup status and known error codes). Raw subprocess stderr, unrecognized output, record IDs, message text, and URLs are not forwarded. Reports remain count-only; encrypted checkpoints are unchanged.

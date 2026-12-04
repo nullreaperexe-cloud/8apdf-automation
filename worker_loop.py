@@ -1,4 +1,4 @@
-import os,time,subprocess,sys,signal,json
+import os,time,subprocess,sys,signal,json,threading
 from pathlib import Path
 from config import ROOT,MODE
 from reports import Report,COUNTS,now
@@ -21,7 +21,15 @@ def main():
         if p.exists():p.unlink()
         if MODE=='normal' and total['cycles']%24==0:env['SYNC_MODE']='full'
         try:
-            child=subprocess.Popen([sys.executable,'runner.py'],env=env,start_new_session=True,stdout=subprocess.DEVNULL if PUBLIC_SAFE else None,stderr=subprocess.DEVNULL if PUBLIC_SAFE else None)
+            child=subprocess.Popen([sys.executable,'runner.py'],env=env,start_new_session=True,stdout=subprocess.PIPE if PUBLIC_SAFE else None,stderr=subprocess.DEVNULL if PUBLIC_SAFE else None)
+            reader=None;last_event=[time.monotonic()]
+            if PUBLIC_SAFE:
+                from safe_logs import forward
+                def emit(line):
+                    last_event[0]=time.monotonic()
+                    print(line,flush=True)
+                reader=threading.Thread(target=forward,args=(child.stdout,emit),daemon=True)
+                reader.start()
             try:
                 limit=time.monotonic()+max(1,min(timeout,deadline-time.monotonic()))
                 if PUBLIC_SAFE:
@@ -31,6 +39,7 @@ def main():
                         if remaining<=0:raise subprocess.TimeoutExpired('runner',timeout)
                         try:child.wait(timeout=min(60,remaining))
                         except subprocess.TimeoutExpired:
+                            if time.monotonic()-last_event[0]<60:continue
                             try:current=safe_report(json.loads(p.read_text()))
                             except (OSError,ValueError):current=safe_report({})
                             print(f"Progress | opened {current['source_messages_opened']} | PDFs {current['pdf_uploaded']} | announcements {current['announcements_created']} | Drive {current['drive_backed_up']} | failures {current['source_messages_failed']}",flush=True)
@@ -41,6 +50,7 @@ def main():
                 try:child.wait(timeout=10)
                 except subprocess.TimeoutExpired:os.killpg(child.pid,signal.SIGKILL);child.wait()
                 rc=124
+            if reader is not None:reader.join(timeout=3)
             successful+=rc==0
         except Exception:rc=1
         try:row=json.loads(p.read_text()) if p.exists() else {}

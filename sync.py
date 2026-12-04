@@ -264,7 +264,7 @@ def cycle(state,report,mode):
                         seen.add(key);report.inc('source_messages_discovered')
                         q=state.data['retry_queue'].get(key)
                         if publishing(mode) and q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):
-                            report.inc('source_messages_deferred');report.warn('message_deferred:'+key);log('  RETRY deferred: '+key);continue
+                            report.inc('source_messages_deferred');report.warn('message_deferred:'+key);log('  RETRY deferred: pending message');continue
                         process(driver,c,gateway,state,queue,report,mode,in_section=True)
                         checkpoint()
                         trace('    Returning to section and restoring scroll position')
@@ -280,7 +280,7 @@ def cycle(state,report,mode):
                 if key in seen or row.get('status') not in {'discovered','opened','attachment_scan_started','attachment_found','retry_pending'} or not browser.in_scope(row.get('locator')):continue
                 q=state.data['retry_queue'].get(key)
                 if q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):continue
-                log('  Recovering persisted discovery: '+key)
+                log('  Recovering persisted discovery')
                 process(driver,row['locator'],gateway,state,queue,report,mode);checkpoint()
         report.data['dashboard_bottom_confirmed']=complete
         active=[v for v in state.data['retry_queue'].values() if retry_in_scope(v)]

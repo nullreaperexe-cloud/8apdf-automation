@@ -359,6 +359,16 @@ class Core(unittest.TestCase):
             gw.rows={'pdf':[{'id':'p','title':'Saved PDF','description':'Saved PDF description.'}],'announcement':[{'id':'a','title':'Saved notice','description':'Saved notice description.'}]}
             db.reconcile(gw,st,q,r,Mock())
             self.assertEqual(backup.call_count,2);ai.assert_not_called();gw.publish.assert_not_called()
+    def test_public_detailed_log_allowlist(self):
+        from safe_logs import safe_line,forward
+        from io import BytesIO
+        good=['    [OK] PDF | uploaded | Supabase confirmed','  Scan  55% | 4 new cards | 12 found','    [SKIP] DRIVE | PDF already present','    [RETRY] DRIVE | drive_oauth_invalid_grant','    [RETRY] message | http_403 | retained for recovery']
+        for line in good:self.assertEqual(safe_line(line),line)
+        for line in ['https://private.example/secret','[OK] DRIVE | secret backed up','    [OK] PDF | uploaded | Supabase confirmed https://private.example','::add-mask::secret','\\x1b[31msecret']:
+            self.assertIsNone(safe_line(line))
+        self.assertEqual(safe_line('    [RETRY] DRIVE | sensitive student text'),'    [RETRY] DRIVE | operation_failed')
+        out=[];forward(BytesIO(b'x'*800+b'\n'+good[0].encode()+b'\n'),out.append)
+        self.assertEqual(out,[good[0]])
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)
