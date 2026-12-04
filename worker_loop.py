@@ -17,7 +17,7 @@ def main():
         started=time.monotonic(); env=os.environ.copy();p=ROOT/'sync_report.json'
         # Preserve aggregate separately from per-cycle report.
         if p.exists():p.unlink()
-        if MODE=='normal' and total['cycles'] and total['cycles']%24==0:env['SYNC_MODE']='full'
+        if MODE=='normal' and total['cycles']%24==0:env['SYNC_MODE']='full'
         try:
             child=subprocess.Popen([sys.executable,'runner.py'],env=env,start_new_session=True)
             try:rc=child.wait(timeout=max(1,min(timeout,deadline-time.monotonic())))

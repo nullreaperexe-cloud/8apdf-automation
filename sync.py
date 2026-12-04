@@ -19,11 +19,10 @@ def locator(card):
     return {k:card.get(k) for k in ('key','section','offset','card','target','stable','url','date')}|{'preview_hash':sha(norm(card.get('text','')))}
 
 def eligible(card,mode,state):
-    if mode in ('full','audit'):return True
-    old=state.data['message_state'].get(card['key'],{})
-    if old.get('status') not in TERMINAL:return True
-    cutoff=(datetime.now(ZoneInfo('Asia/Kolkata')).date()-timedelta(days=RECOVERY_DAYS)).isoformat()
-    return not card.get('date') or card['date']>=cutoff
+    # Local completion and age alone never prove the remote record still exists.
+    # Reopen every discovered message; the authoritative inventory decides duplicates.
+    return True
+
 
 def confirm(gateway,kind,record,mode,state,report,digest=None):
     key=record['id']; found=gateway.find(kind,record)
@@ -151,11 +150,14 @@ def cycle(state,report,mode):
         # Resume interrupted discoveries, including candidates no longer visible in a new scan.
         if publishing(mode):
             for key,row in state.data['message_state'].items():
-                if row.get('status') in {'discovered','opened','attachment_scan_started','attachment_found'} and key not in todo and row.get('locator'):todo[key]=row['locator']
+                if row.get('status') in {'discovered','opened','attachment_scan_started','attachment_found','retry_pending'} and key not in todo and row.get('locator'):todo[key]=row['locator']
         for key,c in todo.items():
             if key in seen:continue
             q=state.data['retry_queue'].get(key)
-            if publishing(mode) and q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):report.inc('source_messages_skipped');continue
+            if publishing(mode) and q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):
+                report.inc('source_messages_deferred')
+                report.warn('message_deferred:'+key)
+                continue
             if not eligible(c,mode,state):report.inc('source_messages_skipped');continue
             process(driver,c,gateway,state,queue,report,mode)
         report.data['dashboard_bottom_confirmed']=complete

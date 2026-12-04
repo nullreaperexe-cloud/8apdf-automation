@@ -1,22 +1,10 @@
 # Setup required before using production
 
-**This source package is not deployed.** The GitHub connector can read/write files in existing repositories but cannot create a new repository. Direct GitHub network access from the build environment was unavailable. No existing repo or Supabase data was modified.
+**Code is committed to the new repository; live activation is pending.**
 
-## 1. Create the new private GitHub repository
+## 1. Make the existing repository private
 
-Visit https://github.com/new. Owner: `nullreaperexe-cloud`; repository: `8apdf-automation`; select **Private**; do not initialize with a README if pushing the included local history. Do not make the repository public: it processes authenticated school material and Actions cache may contain source identifiers. Install/authorize the GitHub connection for this repo if using ChatGPT to help later.
-
-Extract the ZIP, enter its directory, and run:
-
-```bash
-git init -b main
-git add .
-git commit -m "Initial 8aPDF automation rebuild"
-git remote add origin https://github.com/nullreaperexe-cloud/8apdf-automation.git
-git push -u origin main
-```
-
-Alternatively clone the supplied Git bundle (`git clone 8apdf-automation.bundle 8apdf-automation`), then set the GitHub origin and push. Never paste credentials into terminal commands, source or chats.
+Open https://github.com/nullreaperexe-cloud/8apdf-automation/settings and use Danger Zone → Change repository visibility → Make private. The workflow intentionally refuses to process authenticated school data in public repositories.
 
 ## 2. Actions repository secrets
 
@@ -28,14 +16,15 @@ Settings → Secrets and variables → Actions → New repository secret:
 | EDUSECURE_PASSWORD | Authorized ParentApp password |
 | EDUSECURE_PRIVATE_STUDENT_NAMES | Comma-separated protected names/variants; mandatory before publishing |
 | SUPABASE_URL | `https://xudhjwojgxblbsebkzso.supabase.co` (legacy verified project origin) |
-| GROQ_API_KEY | Optional; enables announcement titles only |
+| CLOUDFLARE_API_TOKEN | Workers AI API token; optional, deterministic fallback available |
+| CLOUDFLARE_ACCOUNT_ID | Cloudflare account ID, required with token |
 | GDRIVE_BACKUP_OAUTH_JSON | Optional OAuth credentials JSON (private) |
 | GDRIVE_BACKUP_CLIENT_ID | Optional; alternative to JSON |
 | GDRIVE_BACKUP_CLIENT_SECRET | Optional; alternative to JSON |
 | GDRIVE_BACKUP_REFRESH_TOKEN | Optional; alternative to JSON |
 | GDRIVE_BACKUP_FOLDER_ID | Optional target folder ID |
 
-Variables (not secrets): `SUPABASE_OIDC_AUDIENCE` = `8apdf-supabase-sync` unless server configuration differs; `EDUSECURE_ALLOWED_HOSTS` = explicit approved attachment hosts only; `SYNC_ENABLE_PUBLISH` = leave unset until validation. Set to `1` only after approval. No public Supabase key or service role key is needed in Actions.
+Variables (not secrets): optional `CLOUDFLARE_MODEL` = `@cf/meta/llama-3.1-8b-instruct`; `SUPABASE_OIDC_AUDIENCE` = `8apdf-supabase-sync` unless server configuration differs; `EDUSECURE_ALLOWED_HOSTS` = explicit approved attachment hosts only; `SYNC_ENABLE_PUBLISH` = leave unset until validation. Set to `1` only after approval. No public Supabase key or service role key is needed in Actions.
 
 ## 3. Backend prerequisites (administrator only)
 

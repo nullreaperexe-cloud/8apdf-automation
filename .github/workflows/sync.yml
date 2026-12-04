@@ -33,6 +33,23 @@ jobs:
           python -m py_compile *.py
           python -m unittest discover -v
           python -c "import yaml; yaml.safe_load(open('.github/workflows/sync.yml'))"
+      - name: Cloudflare synthetic API check (no school data)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct' }}
+        run: |
+          python - <<'PY'
+          import os
+          from announcement_pipeline import ai_title
+          if not os.getenv('CLOUDFLARE_API_TOKEN') or not os.getenv('CLOUDFLARE_ACCOUNT_ID'):
+              print('Cloudflare credentials not configured; deterministic fallback remains available')
+          else:
+              title, status, _ = ai_title('Science homework for all students')
+              print('Cloudflare synthetic test:', status)
+              if status != 'complete':
+                  print('::warning::Cloudflare title validation unsuccessful; deterministic fallback remains available')
+          PY
   sync:
     needs: validate
     # Private repo only. Schedule is the independent successor/watchdog.
@@ -48,7 +65,9 @@ jobs:
       EDUSECURE_PASSWORD: ${{ secrets.EDUSECURE_PASSWORD }}
       EDUSECURE_PRIVATE_STUDENT_NAMES: ${{ secrets.EDUSECURE_PRIVATE_STUDENT_NAMES }}
       EDUSECURE_ALLOWED_HOSTS: ${{ vars.EDUSECURE_ALLOWED_HOSTS || 'edusecure.org,www.edusecure.org' }}
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct' }}
       GDRIVE_BACKUP_OAUTH_JSON: ${{ secrets.GDRIVE_BACKUP_OAUTH_JSON }}
       GDRIVE_BACKUP_CLIENT_ID: ${{ secrets.GDRIVE_BACKUP_CLIENT_ID }}
       GDRIVE_BACKUP_CLIENT_SECRET: ${{ secrets.GDRIVE_BACKUP_CLIENT_SECRET }}

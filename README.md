@@ -12,7 +12,7 @@ Use Linux/WSL with Python 3.12 and installed Chrome. `python -m venv .venv`, `so
 
 ## Environment
 
-See SETUP_REQUIRED.md for all required/optional GitHub secrets and OIDC setup. Other configuration: `SYNC_MODE` (default audit), `SYNC_ENABLE_PUBLISH` (default off), `SYNC_RUNTIME` (default .runtime), `RECOVERY_DAYS` (7), `MAX_PDF_BYTES` (12 MiB), `EDUSECURE_ALLOWED_HOSTS` (explicit allowlist), `GROQ_MODEL`, `WORKER_DURATION_MINUTES` (300), `WORKER_INTERVAL_SECONDS` (300), `WORKER_CYCLE_TIMEOUT_SECONDS` (1080), `GDRIVE_BACKUP_PDFS` (off). Use secrets only for credentials. Never log raw exceptions or tokens; cache only minimal source locators and hashes.
+See SETUP_REQUIRED.md for all required/optional GitHub secrets and OIDC setup. Other configuration: `SYNC_MODE` (default audit), `SYNC_ENABLE_PUBLISH` (default off), `SYNC_RUNTIME` (default .runtime), `RECOVERY_DAYS` (7), `MAX_PDF_BYTES` (12 MiB), `EDUSECURE_ALLOWED_HOSTS` (explicit allowlist), `CLOUDFLARE_MODEL`, `WORKER_DURATION_MINUTES` (300), `WORKER_INTERVAL_SECONDS` (300), `WORKER_CYCLE_TIMEOUT_SECONDS` (1080), `GDRIVE_BACKUP_PDFS` (off). Use secrets only for credentials. Never log raw exceptions or tokens; cache only minimal source locators and hashes.
 
 ## Supabase contract
 
@@ -20,7 +20,7 @@ See SETUP_REQUIRED.md for all required/optional GitHub secrets and OIDC setup. O
 
 ## Modes
 
-* `audit`: scan sections/history and compare with inventory; no writes or Groq calls; isolated state; report missing identities. Unverified sections or failed opens make the audit incomplete.
+* `audit`: scan sections/history and compare with inventory; no writes or Cloudflare Workers AI calls; isolated state; report missing identities. Unverified sections or failed opens make the audit incomplete.
 * `normal`: scan available sections, open new/unresolved messages plus a seven-day recovery window; process due retries; every 24 cycles attempt full reconciliation. The five-minute interval is best effort, not a promise when a cycle is slow.
 * `full`: reopen all available messages regardless of age and publish only missing identities if enabled. Scroll caps, missing sections, unresolved attachments or timeouts are failures, not successful reconciliations.
 * `retry`: process due queued items without starting a history scan. Backoff is exponential with jitter. Eight failed attempts put the item in permanently_failed for manual review; nothing is discarded. AI retries obtain metadata from already-published approved messages; validated updates stay pending_backend_update because the legacy gateway has no verified update action.
@@ -35,7 +35,7 @@ Inspect Actions step summary and seven-day JSON report artifact; local `.runtime
 
 ## Manual dispatch
 
-Actions → 8aPDF automation → Run workflow → select mode, or `gh workflow run sync.yml --repo nullreaperexe-cloud/8apdf-automation -f mode=audit`. Read SETUP_REQUIRED.md before toggling publishing. Workflow initially runs validation only on push/schedule until explicitly enabled.
+Actions → 8aPDF automation → Run workflow → select mode, or `gh workflow run sync.yml --repo nullreaperexe-cloud/8apdf-automation -f mode=audit`. Read SETUP_REQUIRED.md before toggling publishing. Workflow runs validation on push/schedule until explicitly enabled; a synthetic Cloudflare check uses no school data. Live sync requires a private repository. All discovered messages are rechecked against authoritative inventory regardless of date; transient message retries remain pending with capped backoff.
 
 ## Troubleshooting
 
@@ -46,4 +46,4 @@ Actions → 8aPDF automation → Run workflow → select mode, or `gh workflow r
 
 ## Verification status
 
-19 offline tests cover IDs, same-date distinction, multiple attachment extraction, URL canonicalization, invalid PDFs, confirmed duplicates/timeouts, Groq fallback, privacy filters, atomic state, backoff, scrolling, same-URL detail detection, failed opening, full/audit modes and reporting. Compilation and YAML parsing passed locally on Python 3.13; Python 3.12 and Selenium/Chrome integration are configured for CI but not executed in this environment. Complete legacy cloning and production integration were unavailable; the legacy gateway and selected source files/functions were inspected through GitHub. No production data was touched.
+Offline tests cover IDs, same-date distinction, multiple attachment extraction, URL canonicalization, invalid PDFs, confirmed duplicates/timeouts, Cloudflare Workers AI fallback, privacy filters, atomic state, backoff, scrolling, same-URL detail detection, failed opening, full/audit modes and reporting. Compilation and YAML parsing passed locally on Python 3.13; Python 3.12 and Selenium/Chrome integration are configured for CI but not executed in this environment. Complete legacy cloning and production integration were unavailable; the legacy gateway and selected source files/functions were inspected through GitHub. No production data was touched.

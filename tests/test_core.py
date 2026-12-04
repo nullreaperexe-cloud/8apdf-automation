@@ -33,10 +33,25 @@ class Core(unittest.TestCase):
         record={'id':'x','pdf_url':'https://edusecure.org/a.pdf'}
         with patch.object(g,'inventory',side_effect=[[],[]]),patch.object(g,'call',return_value={'ok':True}):
             with self.assertRaises(RuntimeError):g.Gateway().publish('pdf',record)
-    def test_groq_fallback(self):
+    def test_cloudflare_fallback(self):
         msg={'id':'x','date':'2026-12-03','text':'Science homework for all students','detail':'Read chapter 2'}
-        with patch.dict(os.environ,{'GROQ_API_KEY':'dummy'}),patch.object(ann.requests,'post',side_effect=requests.Timeout):
+        with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(ann.requests,'post',side_effect=requests.Timeout):
             row=ann.build(msg,[]);self.assertEqual(row['ai_status'],'pending');self.assertTrue(row['title']);self.assertEqual(row['original_message'],msg['text'])
+    def test_cloudflare_success(self):
+        response=Mock()
+        response.__enter__=Mock(return_value=response)
+        response.__exit__=Mock(return_value=False)
+        response.json.return_value={'choices':[{'message':{'content':'Science homework'}}]}
+        with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(ann.requests,'post',return_value=response) as post:
+            self.assertEqual(ann.ai_title('Science homework for all students')[0:2],('Science homework','complete'))
+            self.assertIn('/ai/v1/chat/completions',post.call_args.args[0])
+            response.json.return_value={'choices':[{'message':{'content':'Invented exam'}}]}
+            self.assertEqual(ann.ai_title('Science homework for all students')[1],'pending')
+    def test_message_retry_not_abandoned(self):
+        with tempfile.TemporaryDirectory() as t:
+            q=Queue(State(t))
+            for _ in range(10): status=q.fail('x','message',RuntimeError(),{})
+            self.assertEqual(status,'retry_pending')
     def test_private(self):
         self.assertTrue(private('Your child was absent'));self.assertFalse(private('All students: complete homework'))
     def test_atomic(self):
@@ -60,7 +75,7 @@ class Core(unittest.TestCase):
             st=State(t);r=Report('normal');process(Mock(),card,Mock(),st,Queue(st),r,'normal');self.assertEqual(st.data['message_state']['abc']['status'],'retry_pending');self.assertIn('abc',st.data['retry_queue'])
     def test_full(self):
         with tempfile.TemporaryDirectory() as t:
-            st=State(t);c={'key':'old','date':'2000-01-01'};st.transition('old','duplicate');self.assertFalse(eligible(c,'normal',st));self.assertTrue(eligible(c,'full',st))
+            st=State(t);c={'key':'old','date':'2000-01-01'};st.transition('old','duplicate');self.assertTrue(eligible(c,'normal',st));self.assertTrue(eligible(c,'full',st))
     def test_audit(self):
         with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}):
             st=State(t);r=Report('audit');gateway=Mock();gateway.find.return_value=None;self.assertEqual(confirm(gateway,'announcement',{'id':'x'},'audit',st,r),'missing');gateway.publish.assert_not_called();self.assertEqual(len(r.data['missing_items']),1)
