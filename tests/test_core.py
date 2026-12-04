@@ -191,6 +191,38 @@ class Core(unittest.TestCase):
     def test_editor_translated_source(self):
         import card_metadata as cm
         self.assertIsNotNone(cm.validate({'title':'Hindi Poem Reading','description':'The poem was read in class.'},'Class Work: कविता का पठन किया गया।'))
+    def test_drive_backup_after_confirmed_write(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1','GDRIVE_BACKUP_ENABLED':'1'}):
+            st=State(t);r=Report('normal');gw=Mock();gw.find.return_value=None;events=[]
+            gw.publish.side_effect=lambda *a:(events.append('publish') or 'inserted')
+            with patch.object(db,'confirmed',side_effect=lambda *a,**k:events.append('drive')):
+                self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r),'inserted')
+                self.assertEqual(events,['publish','drive'])
+    def test_drive_failure_independent_and_retryable(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'GDRIVE_BACKUP_ENABLED':'1','SYNC_ENABLE_PUBLISH':'1'}):
+            st=State(t);r=Report('normal');gw=Mock();gw.find.return_value=None;gw.publish.return_value='inserted'
+            with patch.object(db,'save_record',side_effect=db.BackupError('drive_offline')):
+                self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r),'inserted')
+            self.assertEqual(r.data['announcements_created'],1);self.assertEqual(r.data['drive_backup_failed'],1)
+            self.assertTrue(any(x['kind']=='drive_backup' for x in st.data['retry_queue'].values()))
+    def test_drive_append_only_record(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.object(db,'client') as client:
+            st=State(t);row={'id':'x','title':'Science Notes','description':'Review the science notes.','raw':{'secret':'never archive'}}
+            client.return_value.folder.return_value='folder'
+            self.assertTrue(db.save_record('announcement',row,st))
+            self.assertFalse(db.save_record('announcement',row,st))
+            args=client.return_value.put.call_args.args
+            self.assertNotIn(b'secret',args[2])
+            client.return_value.put.assert_called_once()
+    def test_drive_audit_never_writes(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'GDRIVE_BACKUP_ENABLED':'1','SYNC_ENABLE_PUBLISH':'1'}),patch.object(db,'confirmed') as backup:
+            st=State(t);r=Report('audit');gw=Mock();gw.find.return_value=None
+            self.assertEqual(confirm(gw,'announcement',{'id':'x'},'audit',st,r),'missing')
+            backup.assert_not_called()
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

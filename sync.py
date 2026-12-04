@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from config import MODE,MODES,ROOT,publishing,RECOVERY_DAYS,allowed_url
 from metadata import private,sha,norm
-import card_metadata
+import card_metadata,drive_backup
 from state_store import State,lock
 from retry_queue import Queue
 from reports import Report,now
@@ -44,7 +44,7 @@ def eligible(card,mode,state):
     return True
 
 
-def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None,repair=None):
+def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None,repair=None,backup_data=None):
     key=record['id']; report.inc('records_audited'); found=gateway.find(kind,record)
     if found: result='duplicate'
     elif kind=='pdf' and digest:
@@ -64,6 +64,19 @@ def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None,repai
     report.inc(count)
     log(f'    [OK] {kind.upper()} | {"uploaded" if result=="inserted" else "already on website"} | Supabase confirmed')
     if kind=='pdf' and publishing(mode):state.set('attachment_state',key,{'status':result,'sha256':digest,'record_id':(found or {}).get('id',key)})
+    if publishing(mode) and drive_backup.enabled():
+        # Back up only confirmed published records. Existing rows also recover crash gaps.
+        try:
+            if result=='inserted':backup_row=record
+            else:
+                backup_row=found
+                if not backup_row or not backup_row.get('description'):
+                    gateway.refresh()
+                    backup_row=gateway.find(kind,record) or next((r for r in gateway.rows[kind] if r.get('id')==(found or {}).get('id')),None)
+            if backup_row:
+                drive_backup.confirmed(kind,backup_row,state,Queue(state),report,data=backup_data)
+        except Exception as exc:
+            report.warn('drive_confirmation_pending:'+type(exc).__name__)
     return result
 
 def repair_card(gateway,kind,found,generate,state,report):
@@ -135,7 +148,7 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                         def enhance_pdf(row):
                             copy,status,_=generate_pdf();row.update(copy)
                             trace('    PDF metadata: '+status)
-                        outcomes.append(confirm(gateway,'pdf',record,mode,state,report,digest,enhance=enhance_pdf,repair=lambda found:repair_card(gateway,'pdf',found,generate_pdf,state,report)))
+                        outcomes.append(confirm(gateway,'pdf',record,mode,state,report,digest,enhance=enhance_pdf,repair=lambda found:repair_card(gateway,'pdf',found,generate_pdf,state,report),backup_data=data))
                     elif 'pdf' in ctype.lower() or '.pdf' in urlsplit(url).path.lower() or 'html' in ctype.lower() or data.lstrip().lower().startswith((b'<html',b'<!doctype')):
                         raise pdf.InvalidPDF('html_or_non_pdf_response')
                     else:nonpdf.append(url)
@@ -196,6 +209,7 @@ def retry_ai(key,row,gateway,state,queue,report):
         current['ai_status']='complete';current['ai_model']=model
         queue.clear(key);report.inc('metadata_updated')
         log('    [OK] ANNOUNCEMENT | pending AI metadata repaired')
+        drive_backup.confirmed('announcement',current,state,queue,report)
     except Exception as exc:
         queue.fail(key,'ai_metadata',exc,source);report.error(key,exc)
         log('    [RETRY] AI metadata | '+error_code(exc))
@@ -216,8 +230,13 @@ def cycle(state,report,mode):
         browser.login(driver);log('     Login confirmed');checkpoint()
         if mode!='audit' and publishing(mode):
             log('[03] Recovering pending items')
-            ai_retries=0
+            ai_retries=0;drive_retries=0
             for key,row in queue.due().items():
+                if row['kind']=='drive_backup':
+                    if drive_backup.enabled() and drive_retries<10:
+                        drive_retries+=1
+                        with browser.session(driver) as session:drive_backup.retry(row,gateway,state,queue,report,session)
+                    continue
                 if row['kind']=='ai_metadata':
                     if ai_retries>=3:continue
                     ai_retries+=1;report.inc('announcements_retried');retry_ai(key,row,gateway,state,queue,report);continue
@@ -266,12 +285,9 @@ def cycle(state,report,mode):
         report.data['dashboard_bottom_confirmed']=complete
         report.data['reconciliation_complete']=bool(mode in ('full','audit') and complete and not report.data['failures'] and not state.data['retry_queue'])
         state.set('sync_cursor','last_cycle',{'at':now(),'mode':mode,'all_sections_bottom':complete})
-        if publishing(mode) and (report.data['pdf_uploaded'] or report.data['announcements_created']):
-            try:
-                import drive_backup;drive_backup.backup(gateway)
-            except Exception as e:report.warn('optional_drive_backup_failed:'+type(e).__name__)
+        # Backups are performed after individual confirmed publications, not at cycle end.
         log('\n========== CYCLE SUMMARY ==========')
-        for field in ('source_messages_discovered','source_messages_opened','source_messages_failed','attachments_found','pdf_uploaded','pdf_duplicates','announcements_created','announcement_duplicates','private_messages_skipped'):
+        for field in ('source_messages_discovered','source_messages_opened','source_messages_failed','attachments_found','pdf_uploaded','pdf_duplicates','announcements_created','announcement_duplicates','private_messages_skipped','drive_backed_up','drive_backup_failed'):
             log(f'{field}: {report.data[field]}')
         log(f"Missing records (audit): {len(report.data['missing_items'])}; all sections bottom confirmed: {complete}")
     finally:
