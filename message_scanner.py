@@ -11,12 +11,12 @@ const path=e=>{if(e.id)return '#'+CSS.escape(e.id);let p=[];while(e&&e!==documen
 const detail=e=>{for(const n of [e,...e.querySelectorAll('a[href],[onclick]')]){const v=(n.getAttribute('href')||'')+' '+(n.getAttribute('onclick')||'');const m=v.match(/(?:https?:\/\/[^\s'"<>]+\/)?(?:[\w./-]*\/)?Announcement\.aspx\?Id=[^\s'"<>);]+/i);if(m)try{return new URL(m[0].replace(/&amp;/g,'&'),location.href).href}catch{}}return ''};
 const date=/\b(?:[A-Za-z]{3,9}\s+\d{1,2},\s+\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}-\d{2}-\d{2})\b/;
 const type=/school diary|circular|home\s?work|class\s?work|announcement|notice|message/i;
-const nodes=[...document.querySelectorAll('a[href],[onclick],button,[role=button],.card,.list-group-item,li,[data-id],tr')];
+const nodes=[...document.querySelectorAll('a[href],[onclick],button,[role=button],.card,.list-group-item,li,[data-id],tr,article,section,div')];
 let out=new Map();
 for(const n of nodes){if(!visible(n))continue;let u=detail(n),c=n;
  for(let p=n,i=0;p&&p!==document.body&&i<7;p=p.parentElement,i++){let t=text(p),r=p.getBoundingClientRect();if(t.length>2500||r.height>Math.max(650,innerHeight*.95))break;if(t.length>=8&&(date.test(t)||type.test(t)||u)&&r.width>=100){if(p.querySelectorAll('a[href*="Announcement.aspx?Id="]').length>1)break;c=p;if(date.test(t)&&type.test(t))break;}}
  let t=text(c);u=u||detail(c);if(!t||(!u&&(!date.test(t)||!type.test(t))))continue;
- const cp=path(c), target=path(n);const r=c.getBoundingClientRect();
+ const cp=path(c);const hit=c.querySelector('a[href*="Announcement.aspx?Id="],[onclick*="Announcement.aspx?Id="]')||c.closest('a,button,[onclick]')||c.querySelector('a,button,[onclick]')||c;const target=path(hit);const r=c.getBoundingClientRect();
  const stable=c.getAttribute('data-id')||n.getAttribute('data-id')||'';
  if(!out.has(cp)||u)out.set(cp,{text:t,url:u,card:cp,target:target,stable:stable,y:r.top});
 }
@@ -65,7 +65,23 @@ def cards(driver,section,offset):
     for c in driver.execute_script(CARD_JS):
         if c.get('url') and not allowed_url(c['url']): continue
         c.update(section=section,offset=offset,date=date_of(c['text'])); c['key']=discovery_key(c);out.append(c)
-    return out
+    return list({c['key']:c for c in out}.values())
+
+def restore_position(driver,offset):
+    # A fresh dashboard may only have the first lazy-loaded batch mounted.
+    # Walk forward until the saved position is reachable, never silently clamp.
+    previous=None; stalled=0
+    for _ in range(1500):
+        m=metrics(driver)
+        if abs(m['top']-offset)<=3:return
+        step=max(60,int(m['client']*.65))
+        target=min(offset,m['top']+step) if m['top']<offset else offset
+        metrics(driver,target);time.sleep(.35)
+        signature=(m['top'],m['height'])
+        stalled=stalled+1 if signature==previous else 0
+        previous=signature
+        if stalled>=5:raise ScanIncomplete('Saved scroll position not reachable')
+    raise ScanIncomplete('Restore step limit')
 
 def discover(driver,section,max_steps=1500):
     metrics(driver,0); time.sleep(.5); progress=ScrollProgress(); seen={}
@@ -74,8 +90,10 @@ def discover(driver,section,max_steps=1500):
         for c in batch:
             if c['key'] not in seen: seen[c['key']]=c;n+=1
         # Persist each discovery in caller even if scan later fails.
+        print(f"  SCROLL [{section}] step={_+1} top={m['top']} height={m['height']} viewport={m['client']} visible={len(batch)} new={n} bottom_checks={progress.confirmations}",flush=True)
         yield batch,False
         if progress.update(m,n):
+            print(f"  BOTTOM CONFIRMED [{section}] unique={len(seen)}",flush=True)
             yield cards(driver,section,m['top']),True;return
         if progress.stalled>=8: raise ScanIncomplete('Scroll stalled before bottom')
         metrics(driver,min(m['height'],m['top']+max(60,int(m['client']*.65))));time.sleep(1.1)
@@ -105,12 +123,18 @@ def open_card(driver,card):
             try:
                 el=driver.find_element(By.CSS_SELECTOR,selector)
                 if js: driver.execute_script('arguments[0].click()',el)
-                else: el.click()
-                if wait(): return snapshot(driver)['body']
+                else:
+                    from selenium.webdriver.common.action_chains import ActionChains
+                    try:ActionChains(driver).move_to_element(el).pause(.12).click().perform()
+                    except Exception:el.click()
+                if wait(): 
+                    print('    OPEN verified after click',flush=True)
+                    return snapshot(driver)['body']
             except Exception:
                 # Never click a different card after navigation or a rerender.
                 if snapshot(driver)['url']!=before['url'] or snapshot(driver)['body']!=before['body']: break
     if card.get('url') and allowed_url(card['url']):
+        print('    OPEN fallback: exact source detail URL',flush=True)
         driver.get(card['url'])
         try:
             if wait(): return snapshot(driver)['body']

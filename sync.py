@@ -12,6 +12,8 @@ from supabase_gateway import Gateway,health,canonical_url
 import browser,message_scanner as scan,attachment_extractor as attachments,pdf_pipeline as pdf,announcement_pipeline as announcement
 
 class Pending(RuntimeError): pass
+
+def log(message): print(message,flush=True)
 TERMINAL={'pdf_uploaded','announcement_uploaded','duplicate','private_skipped'}
 
 def locator(card):
@@ -35,27 +37,29 @@ def confirm(gateway,kind,record,mode,state,report,digest=None):
     else:result=None
     if result is None:
         if not publishing(mode):
-            report.data['missing_items'].append({'kind':kind,'identity':key});return 'missing'
+            report.data['missing_items'].append({'kind':kind,'identity':key});log(f'    {kind.upper()} MISSING (audit: not published) {key}');return 'missing'
         result=gateway.publish(kind,record)
     count={'pdf':{'inserted':'pdf_uploaded','duplicate':'pdf_duplicates'},'announcement':{'inserted':'announcements_created','duplicate':'announcement_duplicates'}}[kind][result]
     report.inc(count)
+    log(f'    {kind.upper()} {result.upper()} confirmed: {key}')
     if kind=='pdf' and publishing(mode):state.set('attachment_state',key,{'status':result,'sha256':digest,'record_id':(found or {}).get('id',key)})
     return result
 
-def process(driver,card,gateway,state,queue,report,mode):
+def process(driver,card,gateway,state,queue,report,mode,in_section=False):
     key=card['key']; state.transition(key,'discovered',locator=locator(card)); report.save(state)
+    log(f"  MESSAGE opening [{card['section']}] date={card.get('date') or 'unknown'} id={key}")
     try:
-        if not browser.section(driver,card['section']):raise Pending('Section missing')
+        if not in_section and not browser.section(driver,card['section']):raise Pending('Section missing')
         # Reacquire exact current preview if restoring a retry locator.
-        scan.metrics(driver,card['offset']);time.sleep(.6)
+        scan.restore_position(driver,card['offset']);time.sleep(.3)
         live=scan.cards(driver,card['section'],card['offset'])
         fresh=next((c for c in live if (card.get('url') and c.get('url')==card['url']) or (card.get('stable') and c.get('stable')==card['stable']) or (c['card']==card['card'] and sha(norm(c['text']))==card.get('preview_hash',sha(norm(card.get('text','')))))),None)
         if fresh:card={**card,**fresh,'key':key}
-        detail=scan.open_card(driver,card);report.inc('source_messages_opened');state.transition(key,'opened');state.transition(key,'attachment_scan_started')
+        detail=scan.open_card(driver,card);report.inc('source_messages_opened');state.transition(key,'opened');state.transition(key,'attachment_scan_started');log('    OPEN confirmed; scanning attachment elements')
         original=card.get('text') or detail
         if private(original,detail):
-            report.inc('private_messages_skipped');state.transition(key,'private_skipped');queue.clear(key);return
-        items=attachments.extract(driver);report.inc('attachments_found',len(items))
+            report.inc('private_messages_skipped');state.transition(key,'private_skipped');queue.clear(key);log('    PRIVATE notice blocked');return
+        items=attachments.extract(driver);report.inc('attachments_found',len(items));log(f'    ATTACHMENTS detected: {len(items)}')
         urls=[];errors=[];nonpdf=[];outcomes=[];pdf_count=0
         if items:state.transition(key,'attachment_found')
         for item in items:
@@ -68,8 +72,9 @@ def process(driver,card,gateway,state,queue,report,mode):
         message['id']=scan.identity(message)
         with browser.session(driver) as session:
             seen=set()
-            for url in urls:
+            for index,url in enumerate(urls,1):
                 try:
+                    log(f'    ATTACHMENT {index}/{len(urls)}: validating download and signature')
                     final,data,ctype=pdf.download(session,url)
                     if data.startswith(b'%PDF'):
                         pdf_count+=1;report.inc('pdf_candidates');digest=pdf.validate_pdf(data)
@@ -86,6 +91,7 @@ def process(driver,card,gateway,state,queue,report,mode):
         if not urls and not items and __import__('re').search(r'\b(pdf|attachment|attached|enclosed)\b',original+' '+detail,__import__('re').I):errors.append(Pending('Promised attachment missing'))
         if (pdf_count==0 or nonpdf) and not errors:
             try:
+                log('    ANNOUNCEMENT: preparing metadata and checking existing record')
                 record=announcement.build(message,nonpdf,mode)
                 if record:
                     outcomes.append(confirm(gateway,'announcement',record,mode,state,report))
@@ -100,7 +106,7 @@ def process(driver,card,gateway,state,queue,report,mode):
         status='duplicate' if outcomes and all(x=='duplicate' for x in outcomes) else ('pdf_uploaded' if pdf_count else 'announcement_uploaded') if outcomes else 'private_skipped'
         state.transition(key,status,source_message_id=message['id']);queue.clear(key)
     except Exception as e:
-        report.inc('source_messages_failed');report.error(key,e)
+        report.inc('source_messages_failed');report.error(key,e);log(f'    FAILED [{type(e).__name__}]; retained for recovery')
         if not publishing(mode):state.transition(key,'audit_failed');browser.diagnostics(driver,state.root,key);return
         status=queue.fail(key,'message',e,locator(card));state.transition(key,status,locator=locator(card));browser.diagnostics(driver,state.root,key)
     finally:report.save(state)
@@ -121,45 +127,66 @@ def retry_ai(key,row,gateway,state,queue,report):
     report.warn('ai_metadata_ready_backend_update_required')
 
 def cycle(state,report,mode):
-    report.inc('cycles');health();gateway=Gateway();queue=Queue(state);driver=browser.create();complete=True;seen=set();todo={}
+    report.inc('cycles')
+    log(f'=== STEP 1: READ SUPABASE INVENTORY | MODE={mode} ===')
+    health();gateway=Gateway();queue=Queue(state)
+    log(f"Existing PDF records: {len(gateway.rows['pdf'])}; announcement records: {len(gateway.rows['announcement'])}")
+    log('=== STEP 2: OPEN CHROME AND LOG IN TO EDUSECURE ===')
+    driver=browser.create();complete=True;seen=set()
+    def checkpoint():
+        report.save(state)
+        if state.root!=ROOT:
+            from state_store import atomic_write
+            atomic_write(ROOT/'sync_report.json',report.data)
     try:
-        browser.login(driver)
+        browser.login(driver);log('EduSecure login confirmed');checkpoint()
         if mode!='audit' and publishing(mode):
+            log('=== STEP 3: RETRY PENDING ITEMS ===')
             for key,row in queue.due().items():
                 if row['kind']=='ai_metadata':
-                    report.inc('announcements_retried')
-                    retry_ai(key,row,gateway,state,queue,report)
-                    continue
+                    report.inc('announcements_retried');retry_ai(key,row,gateway,state,queue,report);continue
                 if row['kind']!='message':continue
                 report.inc('source_messages_retried');process(driver,row['source'],gateway,state,queue,report,mode);seen.add(key)
+                checkpoint()
         if mode=='retry':return
+        log('=== STEP 4: DISCOVER AND PROCESS EVERY VISIBLE MESSAGE BEFORE SCROLLING ===')
         for section in browser.SECTIONS:
             try:
+                log('SECTION opening: '+section)
                 if not browser.section(driver,section):
-                    report.warn('section_not_verified:'+section);complete=False;continue
+                    report.warn('section_not_verified:'+section);log('SECTION unavailable: '+section);complete=False;continue
                 confirmed=False
                 for batch,bottom in scan.discover(driver,section):
-                    for c in batch:
+                    offset=scan.metrics(driver)['top']
+                    fresh=[c for c in batch if c['key'] not in seen]
+                    # Save the entire current batch before opening the first item.
+                    for c in fresh:
+                        if c['key'] not in state.data['message_state']:
+                            state.transition(c['key'],'discovered',locator=locator(c))
+                    for c in fresh:
                         key=c['key']
-                        if key not in todo and key not in seen:
-                            todo[key]=c;report.inc('source_messages_discovered')
-                            if key not in state.data['message_state']:state.transition(key,'discovered',locator=locator(c))
+                        if key in seen:continue
+                        seen.add(key);report.inc('source_messages_discovered')
+                        q=state.data['retry_queue'].get(key)
+                        if publishing(mode) and q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):
+                            report.inc('source_messages_deferred');report.warn('message_deferred:'+key);log('  RETRY deferred: '+key);continue
+                        process(driver,c,gateway,state,queue,report,mode,in_section=True)
+                        checkpoint()
+                        log('    Returning to section and restoring scroll position')
+                        if not browser.section(driver,section):raise Pending('Section restoration failed')
+                        scan.restore_position(driver,offset)
                     confirmed=confirmed or bottom
+                    checkpoint()
                 complete=complete and confirmed
-            except Exception as e:complete=False;report.error('section:'+section,e)
-        # Resume interrupted discoveries, including candidates no longer visible in a new scan.
+            except Exception as e:
+                complete=False;report.error('section:'+section,e);log(f'SECTION incomplete [{section}]: {type(e).__name__}');checkpoint()
         if publishing(mode):
-            for key,row in state.data['message_state'].items():
-                if row.get('status') in {'discovered','opened','attachment_scan_started','attachment_found','retry_pending'} and key not in todo and row.get('locator'):todo[key]=row['locator']
-        for key,c in todo.items():
-            if key in seen:continue
-            q=state.data['retry_queue'].get(key)
-            if publishing(mode) and q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):
-                report.inc('source_messages_deferred')
-                report.warn('message_deferred:'+key)
-                continue
-            if not eligible(c,mode,state):report.inc('source_messages_skipped');continue
-            process(driver,c,gateway,state,queue,report,mode)
+            for key,row in list(state.data['message_state'].items()):
+                if key in seen or row.get('status') not in {'discovered','opened','attachment_scan_started','attachment_found','retry_pending'} or not row.get('locator'):continue
+                q=state.data['retry_queue'].get(key)
+                if q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):continue
+                log('  Recovering persisted discovery: '+key)
+                process(driver,row['locator'],gateway,state,queue,report,mode);checkpoint()
         report.data['dashboard_bottom_confirmed']=complete
         report.data['reconciliation_complete']=bool(mode in ('full','audit') and complete and not report.data['failures'] and not state.data['retry_queue'])
         state.set('sync_cursor','last_cycle',{'at':now(),'mode':mode,'all_sections_bottom':complete})
@@ -167,7 +194,14 @@ def cycle(state,report,mode):
             try:
                 import drive_backup;drive_backup.backup(gateway)
             except Exception as e:report.warn('optional_drive_backup_failed:'+type(e).__name__)
-    finally:driver.quit()
+        log('=== STEP 5: CYCLE REPORT ===')
+        for field in ('source_messages_discovered','source_messages_opened','source_messages_failed','attachments_found','pdf_uploaded','pdf_duplicates','announcements_created','announcement_duplicates','private_messages_skipped'):
+            log(f'{field}: {report.data[field]}')
+        log(f"Missing records (audit): {len(report.data['missing_items'])}; all sections bottom confirmed: {complete}")
+    finally:
+        driver.quit()
+        log('Chrome closed')
+        checkpoint()
 
 def main(mode=MODE):
     if mode not in MODES:raise ValueError('Invalid SYNC_MODE')

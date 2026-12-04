@@ -15,6 +15,7 @@ def main():
     deadline=time.monotonic()+duration; total=Report(MODE).data; total['cycle_reports']=[];successful=0
     while not STOP and time.monotonic()<deadline:
         started=time.monotonic(); env=os.environ.copy();p=ROOT/'sync_report.json'
+        print(f'=== WORKER CYCLE {total["cycles"]+1} | {now()} ===',flush=True)
         # Preserve aggregate separately from per-cycle report.
         if p.exists():p.unlink()
         if MODE=='normal' and total['cycles']%24==0:env['SYNC_MODE']='full'
@@ -37,6 +38,7 @@ def main():
         if rc:total['warnings'].append('cycle_exit_'+str(rc))
         total['cycle_reports'].append({'cycle':total['cycles'],'exit':rc,'mode':env.get('SYNC_MODE',MODE),'finished_at':now()})
         total['finished_at']=now();atomic_write(ROOT/'worker_report.json',total)
+        print(f'Cycle exit={rc}; discovered={row.get("source_messages_discovered",0)} opened={row.get("source_messages_opened",0)} failures={len(row.get("failures",[]))}',flush=True)
         if MODE!='normal':break
         until=min(deadline,started+interval)
         while not STOP and time.monotonic()<until:time.sleep(min(2,max(0,until-time.monotonic())))

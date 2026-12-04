@@ -47,3 +47,6 @@ Actions → 8aPDF automation → Run workflow → select mode, or `gh workflow r
 ## Verification status
 
 Offline tests cover IDs, same-date distinction, multiple attachment extraction, URL canonicalization, invalid PDFs, confirmed duplicates/timeouts, Cloudflare Workers AI fallback, privacy filters, atomic state, backoff, scrolling, same-URL detail detection, failed opening, full/audit modes and reporting. Compilation and YAML parsing passed locally on Python 3.13; Python 3.12 and Selenium/Chrome integration are configured for CI but not executed in this environment. Complete legacy cloning and production integration were unavailable; the legacy gateway and selected source files/functions were inspected through GitHub. No production data was touched.
+
+### Live progress
+The worker logs login, scroll position, each message identity/date, verified opening, attachment validation, duplicate/missing/publication status, and section failures. It processes each visible batch before advancing. Logs omit raw school text and credentials. Pushes supersede the old run; schedules never cancel a running worker. Audit remains read-only. A long historical audit can exceed a five-minute interval; it is serialized, not overlapped.

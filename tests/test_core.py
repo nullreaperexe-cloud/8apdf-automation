@@ -71,7 +71,7 @@ class Core(unittest.TestCase):
         old={'url':'same','body':'dashboard','detail':False,'cards':4};new={'url':'same','body':'Message details: homework','detail':True,'cards':0};self.assertTrue(s.detail_detect(old,new,'homework'));self.assertFalse(s.detail_detect(old,old,'homework'))
     def test_failed_open_retry(self):
         card={'key':'abc','section':'Dashboard','offset':0,'card':'#x','text':'School circular','url':'https://edusecure.org/Announcement.aspx?Id=1'}
-        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}),patch('sync.browser.section',return_value=True),patch('sync.scan.metrics'),patch('sync.scan.cards',return_value=[]),patch('sync.scan.open_card',side_effect=s.OpenFailed),patch('sync.browser.diagnostics'):
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}),patch('sync.browser.section',return_value=True),patch('sync.scan.restore_position'),patch('sync.scan.cards',return_value=[]),patch('sync.scan.open_card',side_effect=s.OpenFailed),patch('sync.browser.diagnostics'):
             st=State(t);r=Report('normal');process(Mock(),card,Mock(),st,Queue(st),r,'normal');self.assertEqual(st.data['message_state']['abc']['status'],'retry_pending');self.assertIn('abc',st.data['retry_queue'])
     def test_full(self):
         with tempfile.TemporaryDirectory() as t:
