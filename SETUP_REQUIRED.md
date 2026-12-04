@@ -1,6 +1,6 @@
 # Setup required before using production
 
-**Code is committed to the new repository; live activation is pending.**
+**Code is committed to the new repository; live activation is pending. The new repository has been authorized for read-only audit in the Edge gateway; write permission remains intentionally disabled until cutover.**
 
 ## 1. Make the existing repository private
 
@@ -24,7 +24,7 @@ Settings → Secrets and variables → Actions → New repository secret:
 | GDRIVE_BACKUP_REFRESH_TOKEN | Optional; alternative to JSON |
 | GDRIVE_BACKUP_FOLDER_ID | Optional target folder ID |
 
-Variables (not secrets): optional `CLOUDFLARE_MODEL` = `@cf/meta/llama-3.1-8b-instruct`; `SUPABASE_OIDC_AUDIENCE` = `8apdf-supabase-sync` unless server configuration differs; `EDUSECURE_ALLOWED_HOSTS` = explicit approved attachment hosts only; `SYNC_ENABLE_PUBLISH` = leave unset until validation. Set to `1` only after approval. No public Supabase key or service role key is needed in Actions.
+Variables (not secrets): optional `CLOUDFLARE_MODEL` = `@cf/google/gemma-4-26b-a4b-it`; `SUPABASE_OIDC_AUDIENCE` = `8apdf-supabase-sync` unless server configuration differs; `EDUSECURE_ALLOWED_HOSTS` = explicit approved attachment hosts only; `SYNC_ENABLE_PUBLISH` = leave unset until validation. Set to `1` only after approval. No public Supabase key or service role key is needed in Actions.
 
 ## 3. Backend prerequisites (administrator only)
 
