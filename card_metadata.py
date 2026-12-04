@@ -6,6 +6,7 @@ SECONDARY='@cf/meta/llama-3.1-8b-instruct'
 _COOLDOWN=0
 from metadata import norm,private,subject
 from metadata_examples import SYSTEM,EXAMPLES,VERSION
+from subject_classifier import classify,validate_subject
 
 DATE=r'\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},?\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[-/]\d{1,2}[-/]\d{4}\b'
 NAV=r'\b(?:Pay Now\s+Class Test\s+Circular(?:\s+More)?|Attachment\s+Pay Now|Learning Planner\s+Today.s Learning Planner)\b'
@@ -33,7 +34,7 @@ def clip(text,n):
 def fallback(original,detail='',pdf_text='',kind='announcement'):
     message=clean(original) or clean(detail)
     evidence=clean(pdf_text)
-    sub=subject(message+' '+evidence)
+    sub=classify(message,clean(detail),evidence,kind)
     # Prefer actual message topic, not PDF header codes or a date.
     source=re.sub(DATE,' ',message,flags=re.I)
     source=re.sub(r'\b(?:home\s*work|class\s*work)\s*:\s*',' ',source,flags=re.I)
@@ -46,7 +47,7 @@ def fallback(original,detail='',pdf_text='',kind='announcement'):
     else:heading=clip(source,64) or ((sub+' ' if sub!='General' else '')+('Study Material' if kind=='pdf' else 'School Update'))
     desc=clip(message or evidence or heading,160).rstrip(' ,;:') 
     if desc and desc[-1] not in '.!?।':desc+='.'
-    return {'title':clip(heading,70),'description':desc[:165]}
+    return {'title':clip(heading,70),'description':desc[:165],'subject':sub}
 
 def validate(obj,evidence):
     if not isinstance(obj,dict) or not isinstance(obj.get('title'),str) or not isinstance(obj.get('description'),str):return None
@@ -81,7 +82,7 @@ def examples_for(kind,source):
     if other:chosen.append(other)
     messages=[{'role':'system','content':SYSTEM}]
     for k,original,pdf,t,d in chosen:
-        messages.extend([{'role':'user','content':json.dumps({'kind':k,'message':original,'detail':'','pdf_excerpt':pdf},ensure_ascii=False)},{'role':'assistant','content':json.dumps({'title':t,'description':d},ensure_ascii=False)}])
+        messages.extend([{'role':'user','content':json.dumps({'kind':k,'message':original,'detail':'','pdf_excerpt':pdf},ensure_ascii=False)},{'role':'assistant','content':json.dumps({'title':t,'description':d,'subject':classify(original,'',pdf,k)},ensure_ascii=False)}])
     messages.append({'role':'user','content':json.dumps({'kind':kind,**source},ensure_ascii=False)})
     return messages
 
@@ -136,9 +137,13 @@ def generate(original,detail='',pdf_text='',kind='announcement'):
                 body=r.json()
             obj=parse_response(body)
             if obj is None:
-                reasons.append('invalid_json_or_empty_content');correction='Return a valid JSON object with only title and description strings for the last source. No reasoning.';continue
+                reasons.append('invalid_json_or_empty_content');correction='Return a valid JSON object with title, description and subject strings for the last source. No reasoning.';continue
             result=validate(obj,evidence)
-            if result:return result,'complete',model
+            if result:
+                label=validate_subject(obj.get('subject'),source['message'],source['detail'],source['pdf_excerpt'],kind)
+                if label:
+                    result['subject']=label;return result,'complete',model
+                reasons.append('subject_missing_or_contradicted');correction='Return title, description and one valid subject. Classify the last source, not a previous example. Computer Science is Computer; Economics and Political Science are Social Science.';continue
             reasons.append('metadata_quality_or_grounding');correction='Rewrite the LAST source again. Keep only facts and numbers in that source, remove dates from the title and finish the description as a complete sentence. Return only JSON.'
         except (requests.RequestException,ValueError,KeyError,IndexError,TypeError,AttributeError) as exc:
             reasons.append(type(exc).__name__)

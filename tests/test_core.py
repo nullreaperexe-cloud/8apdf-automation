@@ -41,7 +41,7 @@ class Core(unittest.TestCase):
         response=Mock()
         response.__enter__=Mock(return_value=response)
         response.__exit__=Mock(return_value=False)
-        response.json.return_value={'choices':[{'message':{'content':'{"title":"Science homework","description":"Complete the science homework."}'}}]}
+        response.json.return_value={'choices':[{'message':{'content':'{"title":"Science homework","description":"Complete the science homework.","subject":"Science"}'}}]}
         with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(ann.requests,'post',return_value=response) as post:
             self.assertEqual(ann.ai_title('Science homework for all students')[0:2],('Science homework','complete'))
             self.assertIn('/ai/v1/chat/completions',post.call_args.args[0])
@@ -148,7 +148,7 @@ class Core(unittest.TestCase):
     def test_metadata_ai_json(self):
         import card_metadata as cm
         response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
-        response.json.return_value={'choices':[{'message':{'content':'{"title":"Science Test Revision","description":"Review the science tests."}'}}]}
+        response.json.return_value={'choices':[{'message':{'content':'{"title":"Science Test Revision","description":"Review the science tests.","subject":"Science"}'}}]}
         with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(cm.requests,'post',return_value=response):
             copy,status,_=cm.generate('Science tests for reference')
             self.assertEqual(status,'complete');self.assertEqual(copy['title'],'Science Test Revision')
@@ -223,6 +223,19 @@ class Core(unittest.TestCase):
             st=State(t);r=Report('audit');gw=Mock();gw.find.return_value=None
             self.assertEqual(confirm(gw,'announcement',{'id':'x'},'audit',st,r),'missing')
             backup.assert_not_called()
+    def test_subject_classification_and_aliases(self):
+        from subject_classifier import classify,validate_subject
+        self.assertEqual(classify('Computer Science: Data Science and Python'), 'Computer')
+        self.assertEqual(classify('Economics: Population Dynamics'), 'Social Science')
+        self.assertEqual(classify('Political Science: Judiciary'), 'Social Science')
+        self.assertEqual(classify('ਪਾਠ ਮਾਂ ਦੇ ਪ੍ਰਸ਼ਨ ਉੱਤਰ'), 'Punjabi')
+        self.assertEqual(classify('पाठ मत बांधो'), 'Hindi')
+        self.assertEqual(classify('French: Les adjectifs'), 'French')
+        self.assertEqual(classify('No Bag Day competition',kind='pdf'), 'Circular')
+        self.assertEqual(classify('Mock test schedule: Science, English, Maths'), 'General')
+        self.assertIsNone(validate_subject('Science','Computer Science: Python'))
+        self.assertEqual(validate_subject('Economics','Economics: Population Dynamics'),'Social Science')
+        self.assertIsNone(validate_subject('Random Label','Read chapter 1'))
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

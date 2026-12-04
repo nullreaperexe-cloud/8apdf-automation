@@ -95,7 +95,8 @@ def repair_card(gateway,kind,found,generate,state,report):
     if private(copy['title'],copy['description']):return
     if not card_metadata.should_replace(found,copy):
         state.set('sync_cursor',key,fingerprint);return
-    updated=gateway.update_metadata(kind,found,copy,model)
+    # Historical subject corrections are curated separately; AI may not overwrite them.
+    updated=gateway.update_metadata(kind,found,{k:copy[k] for k in ('title','description')},model)
     if updated:
         report.inc('metadata_updated')
         log('    [OK] '+kind.upper()+' | existing card polished')
@@ -207,7 +208,7 @@ def retry_ai(key,row,gateway,state,queue,report):
         copy,status,model=card_metadata.generate(original,detail)
         if status!='complete':
             queue.fail(key,'ai_metadata',Pending('ai_metadata_pending'),source);return
-        if not gateway.update_metadata('announcement',current,copy,model):
+        if not gateway.update_metadata('announcement',current,{k:copy[k] for k in ('title','description')},model):
             queue.fail(key,'ai_metadata',Pending('metadata_update_not_confirmed'),source);return
         current['ai_status']='complete';current['ai_model']=model
         queue.clear(key);report.inc('metadata_updated')
