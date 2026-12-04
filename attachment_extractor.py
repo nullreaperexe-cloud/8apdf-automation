@@ -6,7 +6,7 @@ DOM=r'''
 const root=document.querySelector('[data-apdf-detail-scope]')||document;
 const nodes=[...root.querySelectorAll('a[href],button,[onclick],iframe[src],embed[src],object[data],[data-url],[data-href]')];
 const path=e=>{if(e.id)return '#'+CSS.escape(e.id);let p=[];while(e&&e!==document.body){let n=1,s=e;while(s=s.previousElementSibling)if(s.tagName===e.tagName)n++;p.unshift(e.tagName.toLowerCase()+':nth-of-type('+n+')');e=e.parentElement;}return 'body>'+p.join('>')};
-return nodes.map(e=>({selector:path(e),label:(e.innerText||e.title||e.getAttribute('aria-label')||'').trim(),attrs:['href','src','data','data-url','data-href','onclick'].map(a=>e.getAttribute(a)||''),tag:e.tagName}));
+return nodes.filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'}).map(e=>({selector:path(e),label:[e.innerText,e.title,e.getAttribute('aria-label'),e.getAttribute('value'),...Array.from(e.querySelectorAll('img')).map(i=>i.alt||i.title||'')].filter(Boolean).join(' ').trim(),attrs:['href','src','data','data-url','data-href','onclick'].map(a=>e.getAttribute(a)||''),tag:e.tagName}));
 '''
 EXT=r'\.(?:pdf|docx?|xlsx?|pptx?|zip|jpe?g|png|mp4|txt)(?:[?#]|$)'
 
@@ -34,7 +34,9 @@ def extract(driver):
 def resolve_click(driver,item):
     from selenium.webdriver.common.by import By
     before=driver.current_url; handle=driver.current_window_handle; old=set(driver.window_handles)
-    driver.find_element(By.CSS_SELECTOR,item['selector']).click()
+    el=driver.find_element(By.CSS_SELECTOR,item['selector'])
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'});",el)
+    el.click()
     try:
         for _ in range(20):
             for h in set(driver.window_handles)-old:
@@ -44,6 +46,8 @@ def resolve_click(driver,item):
             if driver.current_url!=before: return driver.current_url
             for a in extract(driver):
                 if a['url'] and a['selector']==item['selector']:return a['url']
+            for frame_url in driver.execute_script("return [...document.querySelectorAll('iframe[src],embed[src],object[data]')].map(e=>e.src||e.data||'')"):
+                if allowed_url(frame_url) and re.search(r'\.pdf(?:[?#]|$)',frame_url,re.I):return frame_url
             time.sleep(.4)
         return ''
     finally:

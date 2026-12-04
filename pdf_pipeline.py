@@ -39,11 +39,17 @@ def pdf_text(data):
         return '\n'.join(parts)
     except Exception: return ''
 
-def build(url,data,message,order=0):
+def build(url,data,message,order=0,enhance=False):
     digest=validate_pdf(data); evidence=pdf_text(data)
     original=message['text']; detail=message['detail']
     if private(original,detail,evidence): return None,digest
     # Image-only PDFs cannot be automatically privacy-reviewed; require manual review.
     if not norm(evidence): raise InvalidPDF('PDF text unavailable; manual review required')
     ident='edusecure-'+sha(canonical_url(url))
-    return {'id':ident,'title':title(evidence+'\n'+original,'Study Material'),'subject':subject(original+' '+evidence),'description':original or detail,'pdf_url':url,'source_date':message['date']+'T00:00:00Z' if message['date'] else None,'order':order,'created_at':now()},digest
+    final_title=title(evidence+'\n'+original,'Study Material')
+    if enhance:
+        from announcement_pipeline import ai_title
+        generated,status,_=ai_title(final_title)
+        if generated:final_title=generated
+        print('    PDF title evidence validation: '+status,flush=True)
+    return {'id':ident,'title':final_title,'subject':subject(original+' '+evidence),'description':original or detail,'pdf_url':url,'source_date':message['date']+'T00:00:00Z' if message['date'] else None,'order':order,'created_at':now()},digest

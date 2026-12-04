@@ -20,6 +20,11 @@ def locator(card):
     # Private data must not enter Actions cache. Keep exact detail locator only, and preview hash.
     return {k:card.get(k) for k in ('key','section','offset','card','target','stable','url','date','kind')}|{'preview_hash':sha(norm(card.get('text','')))}
 
+def promised_attachment(text):
+    # 'PDF will be shared after exams' is a text notice, not a missing file.
+    import re
+    return bool(re.search(r'\b(?:pdf\s+(?:is\s+)?attached|attached\s+(?:the\s+)?pdf|(?:please\s+)?find\s+(?:the\s+)?attached|see\s+(?:the\s+)?attachment|attachment\s*[:\-]\s*\S+|enclosed\s+(?:pdf|file))\b',text,re.I))
+
 def eligible(card,mode,state):
     # Local completion and age alone never prove the remote record still exists.
     # Reopen every discovered message; the authoritative inventory decides duplicates.
@@ -68,6 +73,7 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
         if items:state.transition(key,'attachment_found')
         for item in items:
             try:
+                log('    ATTACHMENT: resolving actual source link or clicking button')
                 url=item['url'] or attachments.resolve_click(driver,item)
                 if not url or not allowed_url(url):raise Pending('Attachment URL unresolved or unapproved')
                 if url not in urls:urls.append(url)
@@ -85,14 +91,14 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                         if digest in seen:report.inc('pdf_duplicates');continue
                         seen.add(digest)
                         # Preserve the original stable EduSecure URL rather than expiring redirect URLs.
-                        record,digest=pdf.build(url,data,message,max([int(r.get('order') or 0) for r in gateway.rows['pdf']]+[0])+1)
+                        record,digest=pdf.build(url,data,message,max([int(r.get('order') or 0) for r in gateway.rows['pdf']]+[0])+1,enhance=publishing(mode))
                         if record is None:report.inc('private_messages_skipped');continue
                         outcomes.append(confirm(gateway,'pdf',record,mode,state,report,digest))
                     elif 'pdf' in ctype.lower() or '.pdf' in urlsplit(url).path.lower() or 'html' in ctype.lower() or data.lstrip().lower().startswith((b'<html',b'<!doctype')):
                         raise pdf.InvalidPDF('Expected attachment returned non-PDF or HTML')
                     else:nonpdf.append(url)
                 except Exception as e:report.inc('pdf_failed');errors.append(e);report.error(key,e)
-        if not urls and not items and __import__('re').search(r'\b(pdf|attachment|attached|enclosed)\b',original+' '+detail,__import__('re').I):errors.append(Pending('Promised attachment missing'))
+        if not urls and not items and promised_attachment(original+' '+detail):errors.append(Pending('Promised attachment missing'))
         if (pdf_count==0 or nonpdf) and not errors:
             try:
                 log('    ANNOUNCEMENT: preparing metadata and checking existing record')

@@ -82,6 +82,16 @@ class Core(unittest.TestCase):
         old={'url':'dashboard','body':'Dashboard','cards':4}
         new={'url':'detail','body':'Login page with form and password','cards':0,'login':True}
         self.assertFalse(s.detail_detect(old,new,'homework','detail'))
+    def test_postback_navigation_with_preview(self):
+        old={'url':'https://edusecure.org/ManavMangal88/ParentApp/Dashboard.aspx','body':'Dashboard Computer Kindly be informed PDF of all chapters','cards':0,'dashboard_rows':5}
+        new={'url':'https://edusecure.org/ManavMangal88/ParentApp/Announcement.aspx?Id=123','body':'Computer Kindly be informed PDF of all chapters done will be shared after exams','cards':0,'dashboard_rows':0,'message_headings':1}
+        self.assertTrue(s.detail_detect(old,new,'Circular Dec 04, 2026 Computer Kindly be informed PDF of all chapters'))
+        self.assertFalse(s.detail_detect(old,{**new,'body':'Unrelated notice about sports','message_headings':1},'Computer Kindly be informed PDF of all chapters'))
+        self.assertFalse(s.detail_detect(old,{**new,'dashboard_rows':5},'Computer Kindly be informed PDF of all chapters'))
+    def test_future_pdf_notice(self):
+        from sync import promised_attachment
+        self.assertFalse(promised_attachment('PDF of all chapters done will be shared after exams.'))
+        self.assertTrue(promised_attachment('Please find the attached PDF.'))
     def test_failed_open_retry(self):
         card={'key':'abc','section':'Dashboard','offset':0,'card':'#x','text':'School circular','url':'https://edusecure.org/Announcement.aspx?Id=1'}
         with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}),patch('sync.browser.section',return_value=True),patch('sync.scan.restore_position'),patch('sync.scan.cards',return_value=[]),patch('sync.scan.open_card',side_effect=s.OpenFailed),patch('sync.browser.diagnostics'):
