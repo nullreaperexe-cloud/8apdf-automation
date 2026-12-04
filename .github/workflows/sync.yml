@@ -17,6 +17,7 @@ permissions:
 jobs:
   validate:
     name: Quality & Safety Checks
+    if: ${{ github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.repository_id == '1482458585' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -37,7 +38,7 @@ jobs:
           python -m unittest discover -v
           python -c "import yaml; yaml.safe_load(open('.github/workflows/sync.yml'))"
       - name: Verify AI connection (synthetic only)
-        if: ${{ github.event.repository.private }}
+        if: ${{ github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.repository_id == '1482458585' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -55,7 +56,7 @@ jobs:
                   print('::warning::Cloudflare metadata check unsuccessful; safe fallback remains available')
           PY
       - name: Check AI writing quality
-        if: ${{ github.event.repository.private }}
+        if: ${{ github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.repository_id == '1482458585' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -70,29 +71,18 @@ jobs:
       group: 8apdf-edusecure-single-worker
       cancel-in-progress: ${{ github.event_name == 'push' }}
     name: Live Library Worker
-    # Private repo only. Schedule remains the independent successor/watchdog.
-    if: ${{ github.event.repository.private && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || vars.SYNC_ENABLE_PUBLISH == '1') }}
+    # Public/private use the same trusted repository OIDC identity; no fork/PR jobs.
+    if: ${{ github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.repository_id == '1482458585' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      SYNC_MODE: ${{ inputs.mode || (vars.SYNC_ENABLE_PUBLISH == '1' && 'normal') || 'audit' }}
-      SYNC_ENABLE_PUBLISH: ${{ vars.SYNC_ENABLE_PUBLISH }}
-      SYNC_VERBOSE: ${{ vars.SYNC_VERBOSE || '0' }}
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SYNC_MODE: ${{ inputs.mode || (vars.SYNC_ENABLE_PUBLISH != '0' && 'normal') || 'audit' }}
+      SYNC_ENABLE_PUBLISH: ${{ vars.SYNC_ENABLE_PUBLISH || '1' }}
+      SYNC_VERBOSE: '0'
+      PUBLIC_SAFE_LOGS: '1'
+      LOCAL_SENSITIVE_DIAGNOSTICS: '0'
+      SUPABASE_URL: https://xudhjwojgxblbsebkzso.supabase.co
       SUPABASE_OIDC_AUDIENCE: ${{ vars.SUPABASE_OIDC_AUDIENCE || '8apdf-supabase-sync' }}
-      EDUSECURE_USERNAME: ${{ secrets.EDUSECURE_USERNAME }}
-      EDUSECURE_PASSWORD: ${{ secrets.EDUSECURE_PASSWORD }}
-      EDUSECURE_PRIVATE_STUDENT_NAMES: ${{ secrets.EDUSECURE_PRIVATE_STUDENT_NAMES }}
-      EDUSECURE_ALLOWED_HOSTS: ${{ vars.EDUSECURE_ALLOWED_HOSTS || 'edusecure.org,www.edusecure.org' }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct-fast' }}
-      GDRIVE_BACKUP_ENABLED: '1'
-      GDRIVE_BACKUP_OAUTH_JSON: ${{ secrets.GDRIVE_BACKUP_OAUTH_JSON }}
-      GDRIVE_BACKUP_CLIENT_ID: ${{ secrets.GDRIVE_BACKUP_CLIENT_ID }}
-      GDRIVE_BACKUP_CLIENT_SECRET: ${{ secrets.GDRIVE_BACKUP_CLIENT_SECRET }}
-      GDRIVE_BACKUP_REFRESH_TOKEN: ${{ secrets.GDRIVE_BACKUP_REFRESH_TOKEN }}
-      GDRIVE_BACKUP_FOLDER_ID: ${{ secrets.GDRIVE_BACKUP_FOLDER_ID }}
       WORKER_DURATION_MINUTES: '300'
       WORKER_CYCLE_TIMEOUT_SECONDS: '14400'
       WORKER_INTERVAL_SECONDS: '300'
@@ -111,22 +101,57 @@ jobs:
         uses: browser-actions/setup-chrome@v1
       - name: Install required libraries
         run: python -m pip install -r requirements.txt
-      - name: Restore previous progress
-        uses: actions/cache/restore@v4
+      - name: Check encrypted checkpoint configuration
+        id: checkpoint
         if: ${{ env.SYNC_MODE != 'audit' }}
+        env:
+          SYNC_STATE_KEY: ${{ secrets.SYNC_STATE_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          from sealed_state import cipher
+          key=os.getenv('SYNC_STATE_KEY','').strip()
+          ready=False
+          if key:
+              try: cipher(); ready=True
+              except Exception: print('::warning::Invalid encryption key; no remote state will be used')
+          else: print('Encrypted cache not configured; recovery uses authoritative website and Drive inventories')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: out.write('enabled='+str(ready).lower()+'\n')
+          PY
+      - name: Restore encrypted progress
+        uses: actions/cache/restore@v4
+        if: ${{ steps.checkpoint.outputs.enabled == 'true' }}
         with:
-          path: |
-            .runtime/message_state.json
-            .runtime/attachment_state.json
-            .runtime/retry_queue.json
-            .runtime/failed_items.json
-            .runtime/sync_cursor.json
-          key: state-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: state-v1-
+          path: .runtime-sealed/state.enc
+          key: encrypted-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: encrypted-state-v2-
+      - name: Unlock private progress
+        if: ${{ steps.checkpoint.outputs.enabled == 'true' }}
+        env:
+          SYNC_STATE_KEY: ${{ secrets.SYNC_STATE_KEY }}
+        run: |
+          python sealed_state.py restore || { rm -rf .runtime .runtime-sealed; echo '::warning::Checkpoint not readable; recovering from confirmed inventories'; }
       - name: Connect to 8aPDF database
-        run: python -c "import supabase_gateway as g; g.health(); print('PDF count:',len(g.inventory('listMaterials'))); print('Announcement count:',len(g.inventory('listAnnouncements')))"
+        run: |
+          python - <<'PY'
+          import supabase_gateway as g
+          try:
+              g.health()
+              print('Database OIDC authorization verified')
+              print('PDF count:',len(g.inventory('listMaterials')))
+              print('Announcement count:',len(g.inventory('listAnnouncements')))
+          except Exception:
+              raise SystemExit('Database authorization or inventory unavailable')
+          PY
       - name: Check Google Drive backup access
         if: ${{ env.SYNC_MODE != 'audit' }}
+        env:
+          GDRIVE_BACKUP_ENABLED: '1'
+          GDRIVE_BACKUP_OAUTH_JSON: ${{ secrets.GDRIVE_BACKUP_OAUTH_JSON }}
+          GDRIVE_BACKUP_CLIENT_ID: ${{ secrets.GDRIVE_BACKUP_CLIENT_ID }}
+          GDRIVE_BACKUP_CLIENT_SECRET: ${{ secrets.GDRIVE_BACKUP_CLIENT_SECRET }}
+          GDRIVE_BACKUP_REFRESH_TOKEN: ${{ secrets.GDRIVE_BACKUP_REFRESH_TOKEN }}
+          GDRIVE_BACKUP_FOLDER_ID: ${{ secrets.GDRIVE_BACKUP_FOLDER_ID }}
         run: |
           python - <<'PY'
           import drive_backup as d
@@ -137,57 +162,49 @@ jobs:
               print("::warning::Google Drive backup pending: "+getattr(exc,"safe_code",type(exc).__name__))
           PY
       - name: Sync PDFs, announcements & Drive backups
+        env:
+          EDUSECURE_USERNAME: ${{ secrets.EDUSECURE_USERNAME }}
+          EDUSECURE_PASSWORD: ${{ secrets.EDUSECURE_PASSWORD }}
+          EDUSECURE_PRIVATE_STUDENT_NAMES: ${{ secrets.EDUSECURE_PRIVATE_STUDENT_NAMES }}
+          EDUSECURE_ALLOWED_HOSTS: ${{ vars.EDUSECURE_ALLOWED_HOSTS || 'edusecure.org,www.edusecure.org' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct-fast' }}
+          GDRIVE_BACKUP_ENABLED: '1'
+          GDRIVE_BACKUP_OAUTH_JSON: ${{ secrets.GDRIVE_BACKUP_OAUTH_JSON }}
+          GDRIVE_BACKUP_CLIENT_ID: ${{ secrets.GDRIVE_BACKUP_CLIENT_ID }}
+          GDRIVE_BACKUP_CLIENT_SECRET: ${{ secrets.GDRIVE_BACKUP_CLIENT_SECRET }}
+          GDRIVE_BACKUP_REFRESH_TOKEN: ${{ secrets.GDRIVE_BACKUP_REFRESH_TOKEN }}
+          GDRIVE_BACKUP_FOLDER_ID: ${{ secrets.GDRIVE_BACKUP_FOLDER_ID }}
         run: python -u worker_loop.py
-      - name: Save progress for next worker
+      - name: Encrypt progress checkpoint
+        id: seal
+        if: ${{ always() && !cancelled() && steps.checkpoint.outputs.enabled == 'true' }}
+        env:
+          SYNC_STATE_KEY: ${{ secrets.SYNC_STATE_KEY }}
+        run: python sealed_state.py seal
+      - name: Save encrypted checkpoint
         uses: actions/cache/save@v4
-        if: ${{ always() && env.SYNC_MODE != 'audit' }}
+        if: ${{ always() && steps.seal.outcome == 'success' }}
         with:
-          path: |
-            .runtime/message_state.json
-            .runtime/attachment_state.json
-            .runtime/retry_queue.json
-            .runtime/failed_items.json
-            .runtime/sync_cursor.json
-          key: state-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Publish clean sync summary
+          path: .runtime-sealed/state.enc
+          key: encrypted-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish count-only sync summary
         if: always()
-        run: |
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          from pathlib import Path
-          p=Path('.runtime/sync_report.json')
-          print('## 8aPDF | Synchronization report')
-          if not p.exists():
-              print('No report available. Check the setup or connection step.')
-          else:
-              r=json.loads(p.read_text())
-              print(f"**Mode:** {r['mode']}  |  **Cycles:** {r['cycles']}  |  **Failures:** {len(r['failures'])}")
-              print('| Metric | Count |')
-              print('|---|---:|')
-              for label,key in [('Messages discovered','source_messages_discovered'),('Messages opened','source_messages_opened'),('Records audited','records_audited'),('Cards polished','metadata_updated'),('Drive records checked','drive_records_checked'),('Already in Drive','drive_already_present'),('Drive backups restored','drive_backed_up'),('Drive privacy/incomplete skips','drive_skipped_private_or_incomplete'),('Drive backups pending','drive_backup_failed'),('PDFs uploaded','pdf_uploaded'),('Announcements uploaded','announcements_created'),('Existing PDFs','pdf_duplicates'),('Existing announcements','announcement_duplicates'),('Private notices blocked','private_messages_skipped'),('Messages failed','source_messages_failed'),('Pending retries','remaining_retry_items')]:
-                  print(f"| {label} | {r.get(key,0)} |")
-              print(f"\n**Missing in audit:** {len(r.get('missing_items',[]))}  |  **All sections bottom confirmed:** {r.get('dashboard_bottom_confirmed',False)}")
-              if r.get('failures'):
-                  print('\n### Failure reasons')
-                  from collections import Counter
-                  for reason,n in Counter(x.get('reason',x.get('type','unknown')) for x in r['failures']).most_common(10):
-                      print(f'- {reason}: {n}')
-              print('\nFull JSON report is attached as a workflow artifact.')
-          PY
-      - name: Save detailed JSON report
+        run: python public_report.py >> "$GITHUB_STEP_SUMMARY"
+      - name: Save sanitized report
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sync-report-${{ github.run_id }}
-          path: .runtime/sync_report.json
-          include-hidden-files: true
+          name: sync-counts-${{ github.run_id }}
+          path: public-sync-report.json
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 3
 
   successor:
     name: Hand Over to Next Worker
     needs: sync
-    if: ${{ success() && github.event.repository.private && github.ref == 'refs/heads/main' && vars.SYNC_ENABLE_PUBLISH == '1' && (inputs.mode == 'normal' || inputs.mode == '') }}
+    if: ${{ success() && github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.repository_id == '1482458585' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.SYNC_ENABLE_PUBLISH != '0' && (inputs.mode == 'normal' || inputs.mode == '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
