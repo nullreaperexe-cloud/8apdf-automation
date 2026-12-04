@@ -1,5 +1,5 @@
 """Adaptive card discovery. DOM heuristics must be calibrated with a live audit."""
-import re,time,json
+import re,time,json,os
 from urllib.parse import urljoin,urlsplit,parse_qs
 from metadata import norm,sha,date_of
 from config import START_URL,allowed_url
@@ -123,7 +123,8 @@ def discover(driver,section,max_steps=1500):
         for c in batch:
             if c['key'] not in seen: seen[c['key']]=c;n+=1
         # Persist each discovery in caller even if scan later fails.
-        print(f"  SCROLL [{section}] step={_+1} top={m['top']} height={m['height']} viewport={m['client']} visible={len(batch)} new={n} bottom_checks={progress.confirmations}",flush=True)
+        if n or os.getenv('SYNC_VERBOSE')=='1':
+            print(f"  Scan {min(100,round(100*(m['top']+m['client'])/max(1,m['height']))):3d}% | {n} new cards | {len(seen)} found",flush=True)
         yield batch,False
         if progress.update(m,n):
             print(f"  BOTTOM CONFIRMED [{section}] unique={len(seen)}",flush=True)
@@ -139,6 +140,9 @@ def evidence_match(preview,detail):
     if not a:return False
     if len(a)<=2:return all(w in b for w in a)
     return any(a[i:i+3]==b[j:j+3] for i in range(len(a)-2) for j in range(max(0,len(b)-2))) or (len(set(a)&set(b))>=3 and len(set(a)&set(b))/len(set(a))>=.65)
+
+def has_detail_id(url):
+    return any(k.casefold() in ('id','announcementid','circularid','messageid','homeworkid','classworkid','schooldiaryid') and any(v) for k,v in parse_qs(urlsplit(url).query).items())
 
 def detail_route(url):
     try:
@@ -185,7 +189,7 @@ def open_card(driver,card):
     origin=driver.current_window_handle;old_tabs=set(driver.window_handles)
     live=cards(driver,card['section'],card['offset'])
     candidates=[x for x in live if (card.get('url') and x.get('url')==card['url']) or (card.get('stable') and x.get('stable')==card['stable']) or (x['card']==card['card'] and norm(x['text'])==norm(card.get('text','')))]
-    print(f"    OPEN locator: kind={card.get('kind','unknown')} matches={len(candidates)} exact_url={bool(card.get('url'))}",flush=True)
+    if os.getenv('SYNC_VERBOSE')=='1':print(f"    OPEN locator: kind={card.get('kind','unknown')} matches={len(candidates)} exact_url={bool(card.get('url'))}",flush=True)
     def inspect(d):
         # Only inspect a new tab on the authorized portal, never treat a PDF or login as message detail.
         for h in set(d.window_handles)-old_tabs:
@@ -205,7 +209,7 @@ def open_card(driver,card):
         from selenium.webdriver.support.ui import WebDriverWait
         WebDriverWait(driver,10).until(lambda d:d.execute_script("return document.readyState") in ('interactive','complete'))
         time.sleep(0.45)
-        print('    OPEN verified (legacy click/navigation); isolated modal='+str(bool(result.get('scope_text'))),flush=True)
+        if os.getenv('SYNC_VERBOSE')=='1':print('    OPEN verified (legacy click/navigation); isolated modal='+str(bool(result.get('scope_text'))),flush=True)
         return result.get('scope_text') or result['body']
     reason='locator_not_found'
     for c in candidates[:1]:

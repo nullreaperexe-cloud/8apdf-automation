@@ -2,6 +2,7 @@
 import os, time, base64, json
 from urllib.parse import urlsplit
 import requests
+from metadata import norm
 from config import SUPABASE_HOST
 _TOKEN=''; _EXP=0
 
@@ -46,7 +47,14 @@ def match(row, record, kind):
     sid=row.get('source_message_id') or row.get('id')
     if sid==record['id']: return True
     # Legacy IDs used preview text; require matching original text as additional evidence.
-    return bool(record.get('legacy_id') and sid==record['legacy_id'] and row.get('original_message')==record.get('original_message'))
+    original=norm(record.get('original_message')).casefold()
+    previous=norm(row.get('original_message')).casefold()
+    if not original or original!=previous:return False
+    if record.get('legacy_id') and sid==record['legacy_id']:return True
+    # Same date and complete normalized source message support legacy cross-section dedupe.
+    # Never compare title or date alone. Different known attachments must stay distinct.
+    day=str(record.get('message_date') or '')[:10];old_day=str(row.get('message_date') or '')[:10]
+    return bool(day and day==old_day and str(row.get('attachment_url') or '')==str(record.get('attachment_url') or ''))
 
 class Gateway:
     def __init__(self): self.refresh()
@@ -54,6 +62,8 @@ class Gateway:
         self.rows={'pdf':inventory('listMaterials'),'announcement':inventory('listAnnouncements')}
     def find(self,kind,record): return next((r for r in self.rows[kind] if match(r,record,kind)),None)
     def publish(self,kind,record):
+        # Refresh before each write so another completed writer is visible.
+        self.refresh()
         if self.find(kind,record): return 'duplicate'
         action='insertMaterial' if kind=='pdf' else 'publishAnnouncement'
         payload={k:v for k,v in record.items() if k!='legacy_id'}

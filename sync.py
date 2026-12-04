@@ -11,7 +11,19 @@ from reports import Report,now
 from supabase_gateway import Gateway,health,canonical_url
 import browser,message_scanner as scan,attachment_extractor as attachments,pdf_pipeline as pdf,announcement_pipeline as announcement
 
-class Pending(RuntimeError): pass
+class Pending(RuntimeError):
+    def __init__(self,code='unresolved_item'):
+        super().__init__(code);self.safe_code=code
+
+def error_code(exc):
+    code=getattr(exc,'safe_code',None)
+    if code:return code
+    response=getattr(exc,'response',None)
+    if response is not None:return 'http_'+str(response.status_code)
+    return type(exc).__name__
+
+def trace(message):
+    if os.getenv('SYNC_VERBOSE')=='1':log(message)
 
 def log(message): print(message,flush=True)
 TERMINAL={'pdf_uploaded','announcement_uploaded','duplicate','private_skipped'}
@@ -42,17 +54,18 @@ def confirm(gateway,kind,record,mode,state,report,digest=None):
     else:result=None
     if result is None:
         if not publishing(mode):
-            report.data['missing_items'].append({'kind':kind,'identity':key});log(f'    {kind.upper()} MISSING (audit: not published) {key}');return 'missing'
+            report.data['missing_items'].append({'kind':kind,'identity':key});log(f'    [AUDIT] {kind.upper()} | missing | no write');return 'missing'
+        trace(f'    Publishing {kind} through OIDC gateway')
         result=gateway.publish(kind,record)
     count={'pdf':{'inserted':'pdf_uploaded','duplicate':'pdf_duplicates'},'announcement':{'inserted':'announcements_created','duplicate':'announcement_duplicates'}}[kind][result]
     report.inc(count)
-    log(f'    {kind.upper()} {result.upper()} confirmed: {key}')
+    log(f'    [OK] {kind.upper()} | {"uploaded" if result=="inserted" else "already on website"} | Supabase confirmed')
     if kind=='pdf' and publishing(mode):state.set('attachment_state',key,{'status':result,'sha256':digest,'record_id':(found or {}).get('id',key)})
     return result
 
 def process(driver,card,gateway,state,queue,report,mode,in_section=False):
     key=card['key']; state.transition(key,'discovered',locator=locator(card)); report.save(state)
-    log(f"  MESSAGE opening [{card['section']}] date={card.get('date') or 'unknown'} id={key}")
+    log(f"  [{report.data['source_messages_discovered']:04d}] {card['section']} | {card.get('date') or 'unknown'} | opening message")
     original_tabs=None;original_handle=None
     try:
         original_tabs=set(driver.window_handles);original_handle=driver.current_window_handle
@@ -64,27 +77,29 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
         live=scan.cards(driver,card['section'],card['offset'])
         fresh=next((c for c in live if (card.get('url') and c.get('url')==card['url']) or (card.get('stable') and c.get('stable')==card['stable']) or (c['card']==card['card'] and sha(norm(c['text']))==card.get('preview_hash',sha(norm(card.get('text','')))))),None)
         if fresh:card={**card,**fresh,'key':key}
-        detail=scan.open_card(driver,card);report.inc('source_messages_opened');state.transition(key,'opened');state.transition(key,'attachment_scan_started');log('    OPEN confirmed; scanning attachment elements')
+        detail=scan.open_card(driver,card);report.inc('source_messages_opened');state.transition(key,'opened');state.transition(key,'attachment_scan_started');trace('    OPEN confirmed; scanning attachment elements')
+        opened_url=driver.current_url if isinstance(driver.current_url,str) and scan.detail_route(driver.current_url) and scan.has_detail_id(driver.current_url) else ''
         original=card.get('text') or detail
         if private(original,detail):
-            report.inc('private_messages_skipped');state.transition(key,'private_skipped');queue.clear(key);log('    PRIVATE notice blocked');return
-        items=attachments.extract(driver);report.inc('attachments_found',len(items));log(f'    ATTACHMENTS detected: {len(items)}')
+            report.inc('private_messages_skipped');state.transition(key,'private_skipped');queue.clear(key);log('    [PRIVATE] protected notice | not published');return
+        items=attachments.extract(driver);report.inc('attachments_found',len(items));trace(f'    ATTACHMENTS detected: {len(items)}')
         urls=[];errors=[];nonpdf=[];outcomes=[];pdf_count=0
         if items:state.transition(key,'attachment_found')
         for item in items:
             try:
-                log('    ATTACHMENT: resolving actual source link or clicking button')
+                trace('    Resolving attachment link')
                 url=item['url'] or attachments.resolve_click(driver,item)
-                if not url or not allowed_url(url):raise Pending('Attachment URL unresolved or unapproved')
+                if not url or not allowed_url(url):raise Pending('attachment_url_unresolved_or_unapproved')
                 if url not in urls:urls.append(url)
-            except Exception as e:errors.append(e);report.error(key,e)
-        message={'text':original,'detail':detail,'date':card.get('date') or scan.date_of(detail),'attachments':urls,'url':card.get('url',''),'stable':card.get('stable',''),'section':card['section']}
+            except Exception as e:
+                errors.append(e);report.error(key,e);log(f'    [RETRY] attachment link | {error_code(e)}')
+        message={'text':original,'detail':detail,'date':card.get('date') or scan.date_of(detail),'attachments':urls,'url':card.get('url','') or opened_url,'stable':card.get('stable',''),'section':card['section']}
         message['id']=scan.identity(message)
         with browser.session(driver) as session:
             seen=set()
             for index,url in enumerate(urls,1):
                 try:
-                    log(f'    ATTACHMENT {index}/{len(urls)}: validating download and signature')
+                    trace(f'    Validating attachment {index}/{len(urls)}')
                     final,data,ctype=pdf.download(session,url)
                     if data.startswith(b'%PDF'):
                         pdf_count+=1;report.inc('pdf_candidates');digest=pdf.validate_pdf(data)
@@ -95,13 +110,14 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                         if record is None:report.inc('private_messages_skipped');continue
                         outcomes.append(confirm(gateway,'pdf',record,mode,state,report,digest))
                     elif 'pdf' in ctype.lower() or '.pdf' in urlsplit(url).path.lower() or 'html' in ctype.lower() or data.lstrip().lower().startswith((b'<html',b'<!doctype')):
-                        raise pdf.InvalidPDF('Expected attachment returned non-PDF or HTML')
+                        raise pdf.InvalidPDF('html_or_non_pdf_response')
                     else:nonpdf.append(url)
-                except Exception as e:report.inc('pdf_failed');errors.append(e);report.error(key,e)
-        if not urls and not items and promised_attachment(original+' '+detail):errors.append(Pending('Promised attachment missing'))
+                except Exception as e:
+                    report.inc('pdf_failed');errors.append(e);report.error(key,e);log(f'    [RETRY] PDF {index}/{len(urls)} | {error_code(e)}')
+        if not urls and not items and promised_attachment(original+' '+detail):errors.append(Pending('promised_attachment_missing'))
         if (pdf_count==0 or nonpdf) and not errors:
             try:
-                log('    ANNOUNCEMENT: preparing metadata and checking existing record')
+                trace('    Preparing announcement metadata')
                 record=announcement.build(message,nonpdf,mode)
                 if record:
                     outcomes.append(confirm(gateway,'announcement',record,mode,state,report))
@@ -110,13 +126,14 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                         report.warn('ai_metadata_pending_update_contract_required')
                         queue.fail('ai-'+message['id'],'ai_metadata',Pending('AI temporarily unavailable'),{'record_id':message['id']})
                 else:report.inc('private_messages_skipped')
-            except Exception as e:report.inc('announcements_failed');errors.append(e);report.error(key,e)
-        if errors:raise Pending('One or more attachments or announcements unresolved')
+            except Exception as e:
+                report.inc('announcements_failed');errors.append(e);report.error(key,e);log(f'    [RETRY] announcement | {error_code(e)}')
+        if errors:raise Pending(error_code(errors[0]))
         if not publishing(mode):state.transition(key,'audit_examined');return
         status='duplicate' if outcomes and all(x=='duplicate' for x in outcomes) else ('pdf_uploaded' if pdf_count else 'announcement_uploaded') if outcomes else 'private_skipped'
         state.transition(key,status,source_message_id=message['id']);queue.clear(key)
     except Exception as e:
-        report.inc('source_messages_failed');report.error(key,e);log(f'    FAILED [{type(e).__name__}:{getattr(e,"safe_code","operation_failed")}]; retained for recovery')
+        report.inc('source_messages_failed');report.error(key,e);log(f'    [RETRY] message | {error_code(e)} | retained for recovery')
         if not publishing(mode):state.transition(key,'audit_failed');browser.diagnostics(driver,state.root,key);return
         status=queue.fail(key,'message',e,locator(card));state.transition(key,status,locator=locator(card));browser.diagnostics(driver,state.root,key)
     finally:
@@ -145,10 +162,10 @@ def retry_ai(key,row,gateway,state,queue,report):
 
 def cycle(state,report,mode):
     report.inc('cycles')
-    log(f'=== STEP 1: READ SUPABASE INVENTORY | MODE={mode} ===')
+    log(f'\n========== 8aPDF SYNC | {mode.upper()} | {"PUBLISH ON" if publishing(mode) else "READ ONLY"} ==========')
     health();gateway=Gateway();queue=Queue(state)
-    log(f"Existing PDF records: {len(gateway.rows['pdf'])}; announcement records: {len(gateway.rows['announcement'])}")
-    log('=== STEP 2: OPEN CHROME AND LOG IN TO EDUSECURE ===')
+    log(f"[01] Library connected | PDFs {len(gateway.rows['pdf'])} | Announcements {len(gateway.rows['announcement'])}")
+    log('[02] Connecting to EduSecure...')
     driver=browser.create();complete=True;seen=set()
     def checkpoint():
         report.save(state)
@@ -156,9 +173,9 @@ def cycle(state,report,mode):
             from state_store import atomic_write
             atomic_write(ROOT/'sync_report.json',report.data)
     try:
-        browser.login(driver);log('EduSecure login confirmed');checkpoint()
+        browser.login(driver);log('     Login confirmed');checkpoint()
         if mode!='audit' and publishing(mode):
-            log('=== STEP 3: RETRY PENDING ITEMS ===')
+            log('[03] Recovering pending items')
             for key,row in queue.due().items():
                 if row['kind']=='ai_metadata':
                     report.inc('announcements_retried');retry_ai(key,row,gateway,state,queue,report);continue
@@ -166,10 +183,10 @@ def cycle(state,report,mode):
                 report.inc('source_messages_retried');process(driver,row['source'],gateway,state,queue,report,mode);seen.add(key)
                 checkpoint()
         if mode=='retry':return
-        log('=== STEP 4: DISCOVER AND PROCESS EVERY VISIBLE MESSAGE BEFORE SCROLLING ===')
+        log('[04] Scanning school messages')
         for section in browser.SECTIONS:
             try:
-                log('SECTION opening: '+section)
+                log('\n--- '+section.upper()+' ---')
                 if not browser.section(driver,section):
                     report.warn('section_not_verified:'+section);log('SECTION unavailable: '+section);complete=False;continue
                 confirmed=False
@@ -189,7 +206,7 @@ def cycle(state,report,mode):
                             report.inc('source_messages_deferred');report.warn('message_deferred:'+key);log('  RETRY deferred: '+key);continue
                         process(driver,c,gateway,state,queue,report,mode,in_section=True)
                         checkpoint()
-                        log('    Returning to section and restoring scroll position')
+                        trace('    Returning to section and restoring scroll position')
                         if not browser.section(driver,section):raise Pending('Section restoration failed')
                         scan.restore_position(driver,offset)
                     confirmed=confirmed or bottom
@@ -211,7 +228,7 @@ def cycle(state,report,mode):
             try:
                 import drive_backup;drive_backup.backup(gateway)
             except Exception as e:report.warn('optional_drive_backup_failed:'+type(e).__name__)
-        log('=== STEP 5: CYCLE REPORT ===')
+        log('\n========== CYCLE SUMMARY ==========')
         for field in ('source_messages_discovered','source_messages_opened','source_messages_failed','attachments_found','pdf_uploaded','pdf_duplicates','announcements_created','announcement_duplicates','private_messages_skipped'):
             log(f'{field}: {report.data[field]}')
         log(f"Missing records (audit): {len(report.data['missing_items'])}; all sections bottom confirmed: {complete}")

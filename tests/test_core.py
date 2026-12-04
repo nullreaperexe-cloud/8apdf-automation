@@ -27,11 +27,11 @@ class Core(unittest.TestCase):
             self.assertEqual(g.Gateway().publish('pdf',record),'duplicate');call.assert_not_called()
     def test_timeout_safety(self):
         record={'id':'x','pdf_url':'https://edusecure.org/a.pdf'}
-        with patch.object(g,'inventory',side_effect=[[],[],[record],[]]),patch.object(g,'call',side_effect=requests.Timeout) as call:
+        with patch.object(g,'inventory',side_effect=[[],[],[],[],[record],[]]),patch.object(g,'call',side_effect=requests.Timeout) as call:
             self.assertEqual(g.Gateway().publish('pdf',record),'duplicate');call.assert_called_once()
     def test_unconfirmed_write(self):
         record={'id':'x','pdf_url':'https://edusecure.org/a.pdf'}
-        with patch.object(g,'inventory',side_effect=[[],[]]),patch.object(g,'call',return_value={'ok':True}):
+        with patch.object(g,'inventory',side_effect=[[],[],[],[]]),patch.object(g,'call',return_value={'ok':True}):
             with self.assertRaises(RuntimeError):g.Gateway().publish('pdf',record)
     def test_cloudflare_fallback(self):
         msg={'id':'x','date':'2026-12-03','text':'Science homework for all students','detail':'Read chapter 2'}
@@ -107,6 +107,15 @@ class Core(unittest.TestCase):
     def test_audit(self):
         with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}):
             st=State(t);r=Report('audit');gateway=Mock();gateway.find.return_value=None;self.assertEqual(confirm(gateway,'announcement',{'id':'x'},'audit',st,r),'missing');gateway.publish.assert_not_called();self.assertEqual(len(r.data['missing_items']),1)
+    def test_legacy_normalized_duplicate(self):
+        record={'id':'new','original_message':'Complete  homework','message_date':'2026-12-04T00:00:00Z','attachment_url':''}
+        row={'id':'old','published':True,'original_message':'complete homework','message_date':'2026-12-04','attachment_url':''}
+        self.assertTrue(g.match(row,record,'announcement'))
+        self.assertFalse(g.match({**row,'message_date':'2026-12-03'},record,'announcement'))
+        self.assertFalse(g.match({**row,'attachment_url':'https://edusecure.org/a.pdf'},record,'announcement'))
+    def test_detail_id(self):
+        self.assertTrue(s.has_detail_id('https://edusecure.org/Announcement.aspx?Id=123'))
+        self.assertFalse(s.has_detail_id('https://edusecure.org/Announcement.aspx'))
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

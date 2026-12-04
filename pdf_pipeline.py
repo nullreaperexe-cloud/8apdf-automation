@@ -6,27 +6,29 @@ from metadata import norm,sha,subject,title,private
 from supabase_gateway import canonical_url
 from reports import now
 
-class InvalidPDF(ValueError): pass
-class UnsafeURL(ValueError): pass
+class InvalidPDF(ValueError):
+    def __init__(self,code):
+        super().__init__(code);self.safe_code=code
+class UnsafeURL(InvalidPDF): pass
 
 def download(session,url,limit=MAX_BYTES):
     for _ in range(8):
-        if not allowed_url(url): raise UnsafeURL('Host not approved')
+        if not allowed_url(url): raise UnsafeURL('attachment_host_not_approved')
         with session.get(url,stream=True,timeout=(8,30),allow_redirects=False) as r:
             if r.is_redirect:
                 url=urljoin(url,r.headers['Location']); continue
             r.raise_for_status()
-            if r.status_code!=200: raise InvalidPDF('Unexpected status')
-            if int(r.headers.get('Content-Length','0') or 0)>limit: raise InvalidPDF('Attachment too large')
+            if r.status_code!=200: raise InvalidPDF('unexpected_http_status')
+            if int(r.headers.get('Content-Length','0') or 0)>limit: raise InvalidPDF('attachment_size_limit')
             data=bytearray()
             for chunk in r.iter_content(65536):
                 data.extend(chunk)
-                if len(data)>limit: raise InvalidPDF('Attachment too large')
+                if len(data)>limit: raise InvalidPDF('attachment_size_limit')
             return url,bytes(data),r.headers.get('Content-Type','')
-    raise UnsafeURL('Redirect limit')
+    raise UnsafeURL('redirect_limit')
 
 def validate_pdf(data):
-    if not data.startswith(b'%PDF'): raise InvalidPDF('PDF signature missing')
+    if not data.startswith(b'%PDF'): raise InvalidPDF('pdf_signature_missing')
     return sha(data)
 
 def pdf_text(data):
@@ -44,7 +46,7 @@ def build(url,data,message,order=0,enhance=False):
     original=message['text']; detail=message['detail']
     if private(original,detail,evidence): return None,digest
     # Image-only PDFs cannot be automatically privacy-reviewed; require manual review.
-    if not norm(evidence): raise InvalidPDF('PDF text unavailable; manual review required')
+    if not norm(evidence): raise InvalidPDF('pdf_text_unavailable_manual_review')
     ident='edusecure-'+sha(canonical_url(url))
     final_title=title(evidence+'\n'+original,'Study Material')
     if enhance:
