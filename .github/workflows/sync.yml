@@ -50,6 +50,12 @@ jobs:
               if status != 'complete':
                   print('::warning::Cloudflare metadata check unsuccessful; safe fallback remains available')
           PY
+      - name: Evaluate editorial quality on synthetic holdouts
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct-fast' }}
+        run: python evaluate_metadata.py || echo '::warning::Some live editorial holdouts need review; synchronization retains its safe fallback'
   sync:
     needs: validate
     # Private repo only. Schedule is the independent successor/watchdog.

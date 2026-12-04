@@ -170,6 +170,27 @@ class Core(unittest.TestCase):
                 retry_ai('ai-x',st.data['retry_queue']['ai-x'],gateway,st,q,r)
             self.assertNotIn('ai-x',st.data['retry_queue']);gateway.update_metadata.assert_called_once()
             self.assertEqual(r.data['metadata_updated'],1)
+    def test_editor_examples_are_separate_from_input(self):
+        import card_metadata as cm,json
+        m=cm.examples_for('pdf',{'message':'Read Light chapter 16','detail':'','pdf_excerpt':''})
+        self.assertEqual(m[0]['role'],'system')
+        self.assertEqual(json.loads(m[-1]['content'])['message'],'Read Light chapter 16')
+        self.assertGreaterEqual(sum(x['role']=='assistant' for x in m),2)
+    def test_editor_rejects_false_attachment(self):
+        import card_metadata as cm
+        self.assertIsNone(cm.validate({'title':'Computer Study Materials','description':'Download the attached PDF.'},'Computer PDF will be shared after exams.'))
+    def test_editor_preserves_curated_cards(self):
+        import card_metadata as cm
+        old={'title':'Fractions in Disguise Practice Worksheet','description':'Complete the worksheet on Fractions in Disguise.'}
+        self.assertFalse(cm.should_replace(old,{'title':'Mathematics Chapter Revision','description':'Revise the mathematics chapter.'}))
+        self.assertTrue(cm.should_replace({'title':'Dec 04, 2026','description':'Dear students revise science.'},{'title':'Science Revision','description':'Revise science.'}))
+    def test_editor_rejects_phone_and_signatures(self):
+        import card_metadata as cm
+        self.assertIsNone(cm.validate({'title':'9876911222 Science Notes','description':'Review the science notes.'},'9876911222 Science notes'))
+        self.assertIsNone(cm.validate({'title':'Science Notes','description':'Dear students review science notes.'},'Dear students review science notes.'))
+    def test_editor_translated_source(self):
+        import card_metadata as cm
+        self.assertIsNotNone(cm.validate({'title':'Hindi Poem Reading','description':'The poem was read in class.'},'Class Work: कविता का पठन किया गया।'))
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

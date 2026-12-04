@@ -70,13 +70,15 @@ def repair_card(gateway,kind,found,generate,state,report):
     # Revisit existing metadata once per successful AI rewrite, never insert duplicates.
     ident=found.get('id')
     if not ident or not (str(ident).startswith('edusecure-') or (kind=='pdf' and 'edusecure' in str(found.get('source','')).lower())):return
-    key='card-copy-v2:'+kind+':'+str(ident)
+    key='card-copy-'+card_metadata.VERSION+':'+kind+':'+str(ident)
     fingerprint=sha(norm(found.get('title'))+'|'+norm(found.get('description')))
     if state.data['sync_cursor'].get(key)==fingerprint:return
     if kind=='announcement' and (found.get('published') is not True or private(found.get('original_message',''),found.get('description',''))):return
     copy,status,model=generate()
     if status!='complete':return
     if private(copy['title'],copy['description']):return
+    if not card_metadata.should_replace(found,copy):
+        state.set('sync_cursor',key,fingerprint);return
     updated=gateway.update_metadata(kind,found,copy,model)
     if updated:
         report.inc('metadata_updated')
