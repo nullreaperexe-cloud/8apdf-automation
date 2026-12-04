@@ -50,3 +50,12 @@ HOLDOUTS=[
  {'kind':'pdf','message':'Circular: Revised library timings.','pdf_text':'SCHOOL / 0123456789 / Revised library timings','terms':['library'],'numbers':[]},
  {'kind':'announcement','message':'Class Work: पाठ दीपक का पठन किया गया।','pdf_text':'','terms':['deepak','dipak','दीपक'],'numbers':[]},
 ]
+
+for case,label in zip(HOLDOUTS,('Science','Mathematics','Computer','English','Circular','Hindi')):
+    case['subject']=label
+HOLDOUTS.extend([
+ {'kind':'pdf','message':'Computer Science: Read Chapter 11.','pdf_text':'Computer Science / Python Programming / Chapter 11','terms':['python','computer'],'numbers':['11'],'subject':'Computer'},
+ {'kind':'pdf','message':'Economics: Read Chapter 3 on markets.','pdf_text':'Economics Chapter 3 Markets','terms':['market'],'numbers':['3'],'subject':'Social Science'},
+ {'kind':'announcement','message':'Mock test schedule: Day 1 Hindi, Day 2 Maths, Day 3 Science.','pdf_text':'','terms':['schedule'],'numbers':['1','2','3'],'subject':'General'},
+ {'kind':'announcement','message':'Class Work: ਪਾਠ ਮਾਂ ਦਾ ਸਾਰ ਲਿਖਵਾਇਆ ਗਿਆ।','pdf_text':'','terms':['mother','maa','maan','ma','ਮਾਂ'],'numbers':[],'subject':'Punjabi'},
+])

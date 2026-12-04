@@ -39,7 +39,7 @@ def classify(original,detail='',pdf_text='',kind='announcement'):
     primary=norm(original)
     evidence=norm(' '.join((primary,detail or '',pdf_text or '')))
     if re.search(r'\b(?:mock test schedule|schedule for mock tests|exam timetable|seating arrangement)\b',evidence,re.I):return 'Circular' if kind=='pdf' else 'General'
-    if re.search(ADMIN,primary,re.I):return 'Circular' if kind=='pdf' else 'General'
+    if re.search(ADMIN,primary,re.I) or (kind=='pdf' and re.search(ADMIN,pdf_text or '',re.I) and not evidence_subjects(primary)):return 'Circular' if kind=='pdf' else 'General'
     # An explicit teacher label or readable language lesson is better than incidental PDF footer words.
     hit=evidence_subjects(primary)
     if len(hit)==1:return next(iter(hit))
