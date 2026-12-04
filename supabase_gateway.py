@@ -84,9 +84,9 @@ class Gateway:
             raise
         if result.get('inserted') is True or result.get('duplicate') is True:
             row=result.get('record')
-            if not isinstance(row,dict) or not match(row,record,kind):
+            if not isinstance(row,dict) or not match(row,record,kind) or not row.get('title') or not row.get('description'):
                 self.refresh(); row=self.find(kind,record)
             if not row: raise RuntimeError('Write identity not confirmed')
-            self.rows[kind].append(row)
+            if not any(r.get('id')==row.get('id') for r in self.rows[kind]):self.rows[kind].append(row)
             return 'inserted' if result.get('inserted') is True else 'duplicate'
         raise RuntimeError('Write status not confirmed')

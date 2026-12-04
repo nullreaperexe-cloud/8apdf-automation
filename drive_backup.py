@@ -2,6 +2,8 @@
 import os,json,re,uuid,time,hashlib,requests
 from metadata import private,sha
 from pdf_pipeline import download,validate_pdf,pdf_text
+from config import allowed_url,SUPABASE_HOST
+from urllib.parse import urlsplit
 
 API='https://www.googleapis.com/drive/v3/files'
 UPLOAD='https://www.googleapis.com/upload/drive/v3/files'
@@ -86,7 +88,7 @@ class Drive:
         self.token=result.get('access_token');self.expires=time.monotonic()+int(result.get('expires_in',3600))-90
         if not self.token:raise BackupError('drive_oauth_token_missing')
         self.headers={'Authorization':'Bearer '+self.token}
-        self.folders={}
+        self.folders={};self.indexes={}
     def health(self):
         info=self.request('GET',API+'/'+self.root,params={'fields':'id,mimeType,trashed,capabilities(canAddChildren)','supportsAllDrives':'true'})
         if info.get('mimeType')!='application/vnd.google-apps.folder' or info.get('trashed') is True or info.get('capabilities',{}).get('canAddChildren') is False:
@@ -105,6 +107,23 @@ class Drive:
             result=self.request('GET',API,params=params)
             rows.extend(result.get('files',[]));page=result.get('nextPageToken')
             if not page:return rows
+    def index(self,parent):
+        # One paginated, authoritative inventory per folder per cycle.
+        if parent in self.indexes:return self.indexes[parent]
+        rows=[];page=None
+        while True:
+            params={'q':"'"+qvalue(parent)+"' in parents and trashed = false",'fields':'nextPageToken,files(id,name,mimeType,md5Checksum,size)','pageSize':1000,'supportsAllDrives':'true','includeItemsFromAllDrives':'true'}
+            if page:params['pageToken']=page
+            result=self.request('GET',API,params=params)
+            rows.extend(result.get('files',[]));page=result.get('nextPageToken')
+            if not page:break
+        self.indexes[parent]=rows
+        return rows
+    def read_manifest(self,file_id):
+        return self.request('GET',API+'/'+file_id,params={'alt':'media','supportsAllDrives':'true'})
+    def remember(self,parent,row):
+        if parent in self.indexes and not any(x.get('id')==row.get('id') for x in self.indexes[parent]):
+            self.indexes[parent].append(row)
     def folder(self,name):
         if name in self.folders:return self.folders[name]
         for row in self.lookup(self.root,name):
@@ -119,7 +138,8 @@ class Drive:
         def existing():
             return next((r for r in self.lookup(parent,name) if r.get('md5Checksum')==md5 and r.get('id')),None)
         old=existing()
-        if old:return old['id']
+        if old:
+            self.remember(parent,old);return old['id']
         if self.lookup(parent,name):raise BackupError('drive_name_content_conflict')
         boundary=uuid.uuid4().hex;b=boundary.encode()
         meta=encoded({'name':name,'parents':[parent]})
@@ -128,11 +148,14 @@ class Drive:
             row=self.request('POST',UPLOAD,params={'uploadType':'multipart','fields':'id,md5Checksum','supportsAllDrives':'true'},headers={'Content-Type':'multipart/related; boundary='+boundary},data=body)
         except (requests.RequestException,BackupError):
             old=existing()
-            if old:return old['id']
+            if old:
+                self.remember(parent,old);return old['id']
             raise
-        if row.get('id') and row.get('md5Checksum')==md5:return row['id']
+        if row.get('id') and row.get('md5Checksum')==md5:
+            self.remember(parent,{**row,'name':name,'mimeType':mime});return row['id']
         old=existing()
-        if old:return old['id']
+        if old:
+            self.remember(parent,old);return old['id']
         raise BackupError('drive_file_not_confirmed')
 
 def client():
@@ -146,26 +169,113 @@ def client():
         _AUTH_FAILURE=exc.safe_code;_AUTH_RETRY_AT=time.monotonic()+300
         raise
 
+def public_pdf_url(url):
+    try:
+        p=urlsplit(url)
+        return p.scheme=='https' and not p.username and not p.password and p.port in (None,443) and (
+            (p.hostname==SUPABASE_HOST and p.path.startswith('/storage/v1/object/public/')) or
+            p.hostname in ('www.image2url.com','image2url.com'))
+    except ValueError:return False
+
+def source_pdf(record,session):
+    url=record['pdf_url']
+    if allowed_url(url):
+        if session is None:raise BackupError('drive_pdf_session_required')
+        return download(session,url)[1]
+    if public_pdf_url(url):
+        # Never attach school cookies to external public file hosts.
+        with requests.Session() as public:
+            public.trust_env=False
+            return download(public,url,policy=public_pdf_url)[1]
+    raise BackupError('drive_pdf_host_not_approved')
+
+def md5(data):return hashlib.md5(data).hexdigest()
+def find_file(rows,name,checksum=None):
+    return next((r for r in rows if r.get('name')==name and r.get('id') and r.get('md5Checksum') and (checksum is None or r['md5Checksum']==checksum)),None)
+
 def save_record(kind,record,state,data=None,session=None):
+    """Return True only if a missing backup needed repair; always verify remote existence."""
     row=safe_row(kind,record)
-    marker='drive-v1:'+kind+':'+str(row['id'])
+    marker='drive-v2:'+kind+':'+str(row['id'])
     fingerprint=sha(encoded(row))
-    if state.data['sync_cursor'].get(marker)==fingerprint:return False
+    prefix=sha(str(row['id']))[:24]+'-'
     d=client()
-    if kind=='pdf':
-        if data is None:
-            if session is None:raise BackupError('drive_pdf_session_required')
-            _,data,_=download(session,row['pdf_url'])
-        digest=validate_pdf(data)
-        evidence=pdf_text(data)
-        if not evidence.strip() or private(evidence):raise BackupError('drive_pdf_requires_privacy_review')
-        pdf_id=d.put(d.folder('PDFs'),digest+'.pdf',data,'application/pdf')
-        row['backup_pdf_id']=pdf_id;row['sha256']=digest
-    # Record metadata is append-only, versioned on content changes.
-    suffix=sha(encoded(row))
-    d.put(d.folder('Announcements' if kind=='announcement' else 'Material metadata'),sha(str(row['id']))[:24]+'-'+suffix+'.json',encoded(row),'application/json')
-    state.set('sync_cursor',marker,fingerprint)
+    parent=d.folder('Announcements' if kind=='announcement' else 'Material metadata')
+    index=d.index(parent)
+    if kind=='announcement':
+        payload=encoded(row);name=prefix+sha(payload)+'.json'
+        if find_file(index,name,md5(payload)):
+            return False
+        d.put(parent,name,payload,'application/json')
+        return True
+    pdf_folder=d.folder('PDFs');pdf_index=d.index(pdf_folder)
+    previous=state.data['sync_cursor'].get(marker)
+    if isinstance(previous,dict) and previous.get('fingerprint')==fingerprint:
+        manifest=find_file(index,previous.get('manifest'),previous.get('manifest_md5'))
+        binary=find_file(pdf_index,previous.get('pdf_name'),previous.get('pdf_md5'))
+        if manifest and binary and binary['id']==previous.get('pdf_id'):
+            return False
+    # Recover pre-existing v1 manifests or backups from a different worker/cache.
+    # The manifest must represent exactly the metadata currently saved on the website.
+    def remember(name,payload,binary):
+        state.set('sync_cursor',marker,{'fingerprint':fingerprint,'manifest':name,'manifest_md5':md5(payload),
+            'pdf_name':binary['name'],'pdf_md5':binary['md5Checksum'],'pdf_id':binary['id']})
+    for item in index:
+        name=str(item.get('name',''))
+        if not name.startswith(prefix) or not name.endswith('.json') or not item.get('id'):continue
+        try:
+            manifest=d.read_manifest(item['id'])
+        except BackupError as exc:
+            if exc.safe_code=='drive_http_404':continue
+            raise
+        if not isinstance(manifest,dict):continue
+        if {k:v for k,v in manifest.items() if k not in ('backup_pdf_id','sha256','pdf_md5')}!=row:continue
+        payload=encoded(manifest)
+        if item.get('md5Checksum')!=md5(payload):continue
+        digest=manifest.get('sha256')
+        if not isinstance(digest,str) or not re.fullmatch(r'[a-f0-9]{64}',digest):continue
+        binary=find_file(pdf_index,digest+'.pdf',manifest.get('pdf_md5'))
+        if binary and binary['id']==manifest.get('backup_pdf_id'):
+            remember(name,payload,binary);return False
+    # A deleted or absent binary/manifest is repaired using the original PDF, never AI.
+    if data is None:data=source_pdf(row,session)
+    digest=validate_pdf(data);evidence=pdf_text(data)
+    if not evidence.strip() or private(evidence):raise BackupError('drive_pdf_requires_privacy_review')
+    pdf_name=digest+'.pdf';pdf_checksum=md5(data)
+    binary=find_file(pdf_index,pdf_name,pdf_checksum)
+    if not binary:
+        pdf_id=d.put(pdf_folder,pdf_name,data,'application/pdf')
+        binary={'id':pdf_id,'name':pdf_name,'md5Checksum':pdf_checksum}
+    manifest={**row,'backup_pdf_id':binary['id'],'sha256':digest,'pdf_md5':pdf_checksum}
+    payload=encoded(manifest);name=prefix+sha(payload)+'.json'
+    if not find_file(index,name,md5(payload)):d.put(parent,name,payload,'application/json')
+    remember(name,payload,binary)
     return True
+
+def reconcile(gateway,state,queue,report,session,budget_seconds=90):
+    """Compare saved website records against Drive, without touching AI or EduSecure discovery."""
+    if not enabled():return
+    try:client()
+    except Exception as exc:
+        report.warn('drive_reconcile_unavailable:'+getattr(exc,'safe_code',type(exc).__name__))
+        print('[DRIVE] Inventory unavailable | '+getattr(exc,'safe_code',type(exc).__name__),flush=True);return
+    rows=[(kind,row) for kind in ('announcement','pdf') for row in sorted(gateway.rows[kind],key=lambda r:str(r.get('id',''))) if row.get('id')]
+    if not rows:return
+    cursor=state.data['sync_cursor'].get('drive_inventory_cursor',0)
+    start=(cursor if type(cursor) is int else 0)%len(rows)
+    deadline=time.monotonic()+budget_seconds
+    checked=0
+    for offset in range(len(rows)):
+        if offset and time.monotonic()>=deadline:break
+        pos=(start+offset)%len(rows);kind,row=rows[pos]
+        try:safe_row(kind,row)
+        except BackupError:
+            report.inc('drive_skipped_private_or_incomplete')
+        else:
+            confirmed(kind,row,state,queue,report,session=session)
+        checked+=1
+        state.set('sync_cursor','drive_inventory_cursor',(pos+1)%len(rows))
+    print(f'[DRIVE] Website inventory checked: {checked}/{len(rows)} | present {report.data["drive_already_present"]} | restored {report.data["drive_backed_up"]} | pending {report.data["drive_backup_failed"]}',flush=True)
 
 def confirmed(kind,record,state,queue,report,data=None,session=None,force=False):
     if not enabled():return
@@ -175,9 +285,11 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
     pending=state.data['retry_queue'].get(key)
     if pending and not force and pending.get('next_attempt',0)>time.time():return
     try:
+        report.inc('drive_records_checked')
         if save_record(kind,record,state,data,session):
             report.inc('drive_backed_up')
             print('    [OK] DRIVE | '+kind.upper()+' backed up',flush=True)
+        else:report.inc('drive_already_present')
         queue.clear(key)
     except Exception as exc:
         queue.fail(key,'drive_backup',exc,{'kind':kind,'record_id':ident})

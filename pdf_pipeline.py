@@ -12,9 +12,9 @@ class InvalidPDF(ValueError):
         super().__init__(code);self.safe_code=code
 class UnsafeURL(InvalidPDF): pass
 
-def download(session,url,limit=MAX_BYTES):
+def download(session,url,limit=MAX_BYTES,policy=allowed_url):
     for _ in range(8):
-        if not allowed_url(url): raise UnsafeURL('attachment_host_not_approved')
+        if not policy(url): raise UnsafeURL('attachment_host_not_approved')
         with session.get(url,stream=True,timeout=(8,30),allow_redirects=False) as r:
             if r.is_redirect:
                 url=urljoin(url,r.headers['Location']); continue

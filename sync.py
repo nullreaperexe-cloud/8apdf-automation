@@ -59,7 +59,7 @@ def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None,repai
         log(f'    [AUDIT] {kind.upper()} | missing -> uploading now')
         if enhance is not None:enhance(record)
         result=gateway.publish(kind,record)
-    if result=='duplicate' and found and repair is not None and publishing(mode):repair(found)
+    # Existing website cards are authoritative. Never regenerate their AI metadata.
     count={'pdf':{'inserted':'pdf_uploaded','duplicate':'pdf_duplicates'},'announcement':{'inserted':'announcements_created','duplicate':'announcement_duplicates'}}[kind][result]
     report.inc(count)
     log(f'    [OK] {kind.upper()} | {"uploaded" if result=="inserted" else "already on website"} | Supabase confirmed')
@@ -67,14 +67,12 @@ def confirm(gateway,kind,record,mode,state,report,digest=None,enhance=None,repai
     if publishing(mode) and drive_backup.enabled():
         # Back up only confirmed published records. Existing rows also recover crash gaps.
         try:
-            if result=='inserted':backup_row=record
-            else:
-                backup_row=found
-                if not backup_row or not backup_row.get('description'):
-                    gateway.refresh()
-                    backup_row=gateway.find(kind,record) or next((r for r in gateway.rows[kind] if r.get('id')==(found or {}).get('id')),None)
-            if backup_row:
-                drive_backup.confirmed(kind,backup_row,state,Queue(state),report,data=backup_data)
+            backup_row=gateway.find(kind,record)
+            if not backup_row or not backup_row.get('description'):
+                gateway.refresh()
+                backup_row=gateway.find(kind,record) or next((r for r in gateway.rows[kind] if r.get('id')==(found or {}).get('id')),None)
+            if not backup_row or not backup_row.get('description'):raise Pending('drive_confirmed_record_unavailable')
+            drive_backup.confirmed(kind,backup_row,state,Queue(state),report,data=backup_data)
         except Exception as exc:
             ident=(found or {}).get('id') or record['id']
             Queue(state).fail('drive-'+kind+'-'+sha(str(ident)),'drive_backup',exc,{'kind':kind,'record_id':ident})
@@ -174,9 +172,7 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                     result=confirm(gateway,'announcement',record,mode,state,report,enhance=enhance_announcement,repair=lambda found:repair_card(gateway,'announcement',found,generate_announcement,state,report))
                     outcomes.append(result)
                     if result=='inserted' and record['ai_status']=='pending' and publishing(mode):
-                        # Existing gateway exposes insert/duplicate, not metadata update. Preserve fallback and report pending for manual/backend upgrade.
-                        report.warn('ai_metadata_retry_pending')
-                        queue.fail('ai-'+message['id'],'ai_metadata',Pending('AI temporarily unavailable'),{'record_id':message['id']})
+                        report.warn('ai_fallback_saved_without_regeneration')
                 else:report.inc('private_messages_skipped')
             except Exception as e:
                 report.inc('announcements_failed');errors.append(e);report.error(key,e);log(f'    [RETRY] announcement | {error_code(e)}')
@@ -236,23 +232,19 @@ def cycle(state,report,mode):
     try:
         browser.login(driver);log('     Login confirmed');checkpoint()
         if mode!='audit' and publishing(mode):
-            log('[03] Recovering pending items')
-            ai_retries=0;drive_retries=0
+            log('[03] Checking website records against Google Drive (no AI)')
+            with browser.session(driver) as session:drive_backup.reconcile(gateway,state,queue,report,session)
+            checkpoint()
+            log('[04] Recovering Dashboard message retries')
             for key,row in queue.due().items():
-                if row['kind']=='drive_backup':
-                    if drive_backup.enabled() and drive_retries<10:
-                        drive_retries+=1
-                        with browser.session(driver) as session:drive_backup.retry(row,gateway,state,queue,report,session)
-                    continue
-                if row['kind']=='ai_metadata':
-                    if ai_retries>=3:continue
-                    ai_retries+=1;report.inc('announcements_retried');retry_ai(key,row,gateway,state,queue,report);continue
+                # Published records are copied as saved; old AI retry work is parked.
+                if row['kind'] in ('drive_backup','ai_metadata'):continue
                 if row['kind']!='message':continue
                 if not browser.in_scope(row.get('source')):continue
                 report.inc('source_messages_retried');process(driver,row['source'],gateway,state,queue,report,mode);seen.add(key)
                 checkpoint()
         if mode=='retry':return
-        log('[04] Scanning Dashboard only (archive sections disabled)')
+        log('[05] Scanning Dashboard only (archive sections disabled)')
         for section in browser.SECTIONS:
             try:
                 log('\n--- '+section.upper()+' ---')

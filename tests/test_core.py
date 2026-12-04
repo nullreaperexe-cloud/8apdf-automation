@@ -196,13 +196,14 @@ class Core(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1','GDRIVE_BACKUP_ENABLED':'1'}):
             st=State(t);r=Report('normal');gw=Mock();gw.find.return_value=None;events=[]
             gw.publish.side_effect=lambda *a:(events.append('publish') or 'inserted')
+            gw.find.side_effect=[None,{'id':'x','title':'Saved','description':'Saved description.'}]
             with patch.object(db,'confirmed',side_effect=lambda *a,**k:events.append('drive')):
                 self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r),'inserted')
                 self.assertEqual(events,['publish','drive'])
     def test_drive_failure_independent_and_retryable(self):
         import drive_backup as db
         with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'GDRIVE_BACKUP_ENABLED':'1','SYNC_ENABLE_PUBLISH':'1'}):
-            st=State(t);r=Report('normal');gw=Mock();gw.find.return_value=None;gw.publish.return_value='inserted'
+            st=State(t);r=Report('normal');gw=Mock();gw.find.side_effect=[None,{'id':'x','title':'Saved','description':'Saved description.'}];gw.publish.return_value='inserted'
             with patch.object(db,'save_record',side_effect=db.BackupError('drive_offline')):
                 self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r),'inserted')
             self.assertEqual(r.data['announcements_created'],1);self.assertEqual(r.data['drive_backup_failed'],1)
@@ -212,6 +213,10 @@ class Core(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t,patch.object(db,'client') as client:
             st=State(t);row={'id':'x','title':'Science Notes','description':'Review the science notes.','raw':{'secret':'never archive'}}
             client.return_value.folder.return_value='folder'
+            files=[];client.return_value.index.return_value=files
+            def put(parent,name,data,mime):
+                files.append({'name':name,'id':'file','md5Checksum':db.md5(data)});return 'file'
+            client.return_value.put.side_effect=put
             self.assertTrue(db.save_record('announcement',row,st))
             self.assertFalse(db.save_record('announcement',row,st))
             args=client.return_value.put.call_args.args
@@ -311,6 +316,49 @@ class Core(unittest.TestCase):
             self.assertEqual(r.data['remaining_retry_items'],1)
             self.assertEqual(r.data['out_of_scope_messages'],1)
             self.assertIn('archive',st.data['retry_queue'])
+    def test_drive_deleted_announcement_is_restored_without_ai(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.object(db,'client') as client,patch('card_metadata.generate') as ai:
+            st=State(t);row={'id':'x','title':'Existing title','description':'Existing description.','subject':'Hindi'}
+            files=[];d=client.return_value;d.folder.return_value='ann';d.index.return_value=files
+            def put(parent,name,data,mime):
+                files.append({'name':name,'id':'file','md5Checksum':db.md5(data)});return 'file'
+            d.put.side_effect=put
+            self.assertTrue(db.save_record('announcement',row,st))
+            self.assertFalse(db.save_record('announcement',row,st))
+            files.clear()
+            self.assertTrue(db.save_record('announcement',row,st))
+            self.assertEqual(json.loads(d.put.call_args.args[2]),row);ai.assert_not_called()
+    def test_drive_pdf_remote_manifest_and_missing_binary(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.object(db,'client') as client,patch.object(db,'pdf_text',return_value='Science notes'),patch.object(db,'source_pdf',return_value=b'%PDF-1.7 fake') as download:
+            st=State(t);row={'id':'p','title':'Saved science','description':'Saved description.','subject':'Science','pdf_url':'https://edusecure.org/a.pdf'}
+            folders={'PDFs':[],'Material metadata':[]};contents={};d=client.return_value
+            d.folder.side_effect=lambda n:n;d.index.side_effect=lambda n:folders[n]
+            def put(parent,name,data,mime):
+                ident=str(len(contents)+1);contents[ident]=data
+                folders[parent].append({'name':name,'id':ident,'md5Checksum':db.md5(data)});return ident
+            d.put.side_effect=put;d.read_manifest.side_effect=lambda ident:json.loads(contents[ident])
+            self.assertTrue(db.save_record('pdf',row,st))
+            self.assertFalse(db.save_record('pdf',row,st))
+            download.assert_called_once()
+            folders['PDFs'].clear()
+            self.assertTrue(db.save_record('pdf',row,st));self.assertEqual(download.call_count,2)
+            self.assertFalse(db.save_record('pdf',row,st))
+    def test_existing_website_duplicate_never_repairs_ai(self):
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1','GDRIVE_BACKUP_ENABLED':'1'}),patch('drive_backup.confirmed') as backup:
+            st=State(t);r=Report('normal');gw=Mock();saved={'id':'x','title':'Original title','description':'Original description.','subject':'English'}
+            gw.find.return_value=saved;repair=Mock();enhance=Mock()
+            self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r,enhance=enhance,repair=repair),'duplicate')
+            repair.assert_not_called();enhance.assert_not_called();gw.publish.assert_not_called()
+            self.assertIs(backup.call_args.args[1],saved)
+    def test_drive_reconcile_uses_saved_inventory_only(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'GDRIVE_BACKUP_ENABLED':'1'}),patch.object(db,'client'),patch.object(db,'confirmed') as backup,patch('card_metadata.generate') as ai:
+            st=State(t);r=Report('normal');q=Queue(st);gw=Mock()
+            gw.rows={'pdf':[{'id':'p','title':'Saved PDF','description':'Saved PDF description.'}],'announcement':[{'id':'a','title':'Saved notice','description':'Saved notice description.'}]}
+            db.reconcile(gw,st,q,r,Mock())
+            self.assertEqual(backup.call_count,2);ai.assert_not_called();gw.publish.assert_not_called()
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

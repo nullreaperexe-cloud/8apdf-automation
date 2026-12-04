@@ -3,8 +3,9 @@ from uuid import uuid4
 from state_store import atomic_write
 from config import ROOT
 
-COUNTS='cycles drive_backed_up drive_backup_failed metadata_updated records_audited source_messages_discovered source_messages_opened source_messages_failed source_messages_retried source_messages_skipped source_messages_deferred out_of_scope_messages attachments_found pdf_candidates pdf_uploaded pdf_duplicates pdf_failed announcements_created announcement_duplicates announcements_retried announcements_failed private_messages_skipped remaining_retry_items'.split()
+COUNTS='cycles drive_records_checked drive_already_present drive_skipped_private_or_incomplete drive_backed_up drive_backup_failed metadata_updated records_audited source_messages_discovered source_messages_opened source_messages_failed source_messages_retried source_messages_skipped source_messages_deferred out_of_scope_messages attachments_found pdf_candidates pdf_uploaded pdf_duplicates pdf_failed announcements_created announcement_duplicates announcements_retried announcements_failed private_messages_skipped remaining_retry_items'.split()
 def retry_in_scope(row):
+    if row.get('kind')=='ai_metadata':return False
     return row.get('kind')!='message' or (isinstance(row.get('source'),dict) and row['source'].get('section')=='Dashboard')
 
 def now(): return datetime.now(timezone.utc).isoformat()
