@@ -6,22 +6,65 @@ from pdf_pipeline import download,validate_pdf,pdf_text
 API='https://www.googleapis.com/drive/v3/files'
 UPLOAD='https://www.googleapis.com/upload/drive/v3/files'
 _CACHE=None
+_AUTH_FAILURE=None
+_AUTH_RETRY_AT=0
+OAUTH_CODES=frozenset({'invalid_grant','invalid_client','unauthorized_client','invalid_request','access_denied','temporarily_unavailable','unsupported_grant_type','invalid_scope'})
 class BackupError(RuntimeError):
     def __init__(self,code):super().__init__(code);self.safe_code=code
 
 def enabled():return os.getenv('GDRIVE_BACKUP_ENABLED','0')=='1'
-def configuration():
+def credential_sets():
+    """Prefer complete packed credentials, then a complete independent legacy set."""
+    keys=('client_id','client_secret','refresh_token')
+    def normalize(value):
+        return {k:(value.get(k).strip() if isinstance(value.get(k),str) else '') for k in keys}
+    split=normalize({k:os.getenv('GDRIVE_BACKUP_'+k.upper(),'') for k in keys})
     raw=os.getenv('GDRIVE_BACKUP_OAUTH_JSON','').strip()
-    try:cfg=json.loads(raw) if raw else {}
-    except ValueError:cfg={}
-    if not isinstance(cfg,dict):cfg={}
-    nested=cfg.get('installed') or cfg.get('web') or {}
-    if isinstance(nested,dict):cfg={**cfg,**nested}
-    creds={k:os.getenv('GDRIVE_BACKUP_'+k.upper(),'').strip() or cfg.get(k) for k in ('client_id','client_secret','refresh_token')}
+    packed={}
+    if raw:
+        try:
+            cfg=json.loads(raw)
+            if isinstance(cfg,dict):
+                nested=cfg.get('web') or cfg.get('installed') or cfg
+                if isinstance(nested,dict):
+                    packed=normalize({**nested,'refresh_token':cfg.get('refresh_token') or nested.get('refresh_token')})
+        except (ValueError,TypeError):pass
+    candidates=[]
+    if packed and all(packed.values()):candidates.append(('packed',packed))
+    if all(split.values()) and not any(v==split for _,v in candidates):candidates.append(('separate',split))
+    # Standard Google client download has no refresh token. Only combine when
+    # separate client values are absent or agree with that downloaded client.
+    if packed and packed['client_id'] and packed['client_secret'] and not packed['refresh_token'] and split['refresh_token']:
+        if all(not split[k] or split[k]==packed[k] for k in ('client_id','client_secret')):
+            combined={**packed,'refresh_token':split['refresh_token']}
+            if not any(v==combined for _,v in candidates):candidates.append(('client_json_and_token',combined))
+    if not candidates:raise BackupError('drive_oauth_credentials_incomplete')
+    return candidates
+
+def configuration():
     folder=os.getenv('GDRIVE_BACKUP_FOLDER_ID','').strip()
-    if not re.fullmatch(r'[A-Za-z0-9_-]{5,200}',folder) or not all(creds.values()):
-        raise BackupError('drive_configuration_missing')
-    return folder,creds
+    if not re.fullmatch(r'[A-Za-z0-9_-]{5,200}',folder):raise BackupError('drive_folder_id_invalid')
+    return folder,credential_sets()
+
+def refresh_access(candidates):
+    last=None
+    for source,creds in candidates:
+        with requests.post('https://oauth2.googleapis.com/token',data={**creds,'grant_type':'refresh_token'},timeout=(8,20),allow_redirects=False) as r:
+            if r.ok:
+                result=r.json()
+                if not isinstance(result,dict) or not result.get('access_token'):raise BackupError('drive_oauth_token_missing')
+                print('Google Drive OAuth verified | '+source,flush=True)
+                return result
+            try:
+                body=r.json()
+                code=body.get('error') if isinstance(body,dict) else None
+            except (ValueError,TypeError):code=None
+            safe=code if isinstance(code,str) and code in OAUTH_CODES else 'http_'+str(r.status_code)
+            last=BackupError('drive_oauth_'+safe)
+            # Alternative credential sets can repair a mismatched or stale tuple.
+            # Do not retry rate limits or server failures with more credentials.
+            if r.status_code not in (400,401) or safe in ('temporarily_unavailable','access_denied'):raise last
+    raise last or BackupError('drive_oauth_credentials_incomplete')
 
 def safe_row(kind,record):
     # Never archive raw authenticated pages, private names, session cookies or original notices.
@@ -38,10 +81,9 @@ def qvalue(s):return str(s).replace('\\','\\\\').replace("'","\\'")
 
 class Drive:
     def __init__(self):
-        self.root,creds=configuration()
-        with requests.post('https://oauth2.googleapis.com/token',data={**creds,'grant_type':'refresh_token'},timeout=(8,20),allow_redirects=False) as r:
-            if not r.ok:raise BackupError('drive_oauth_http_'+str(r.status_code))
-            result=r.json();self.token=result.get('access_token');self.expires=time.monotonic()+int(result.get('expires_in',3600))-90
+        self.root,candidates=configuration()
+        result=refresh_access(candidates)
+        self.token=result.get('access_token');self.expires=time.monotonic()+int(result.get('expires_in',3600))-90
         if not self.token:raise BackupError('drive_oauth_token_missing')
         self.headers={'Authorization':'Bearer '+self.token}
         self.folders={}
@@ -94,10 +136,15 @@ class Drive:
         raise BackupError('drive_file_not_confirmed')
 
 def client():
-    global _CACHE
-    if _CACHE is None or time.monotonic()>=_CACHE.expires:
-        new=Drive();new.health();_CACHE=new
-    return _CACHE
+    global _CACHE,_AUTH_FAILURE,_AUTH_RETRY_AT
+    if _CACHE is not None and time.monotonic()<_CACHE.expires:return _CACHE
+    if _AUTH_FAILURE and time.monotonic()<_AUTH_RETRY_AT:raise BackupError(_AUTH_FAILURE)
+    try:
+        new=Drive();new.health();_CACHE=new;_AUTH_FAILURE=None;_AUTH_RETRY_AT=0
+        return new
+    except BackupError as exc:
+        _AUTH_FAILURE=exc.safe_code;_AUTH_RETRY_AT=time.monotonic()+300
+        raise
 
 def save_record(kind,record,state,data=None,session=None):
     row=safe_row(kind,record)
@@ -136,7 +183,9 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
         queue.fail(key,'drive_backup',exc,{'kind':kind,'record_id':ident})
         report.inc('drive_backup_failed')
         report.warn('drive_backup_pending:'+getattr(exc,'safe_code',type(exc).__name__))
-        print('    [RETRY] DRIVE | '+getattr(exc,'safe_code',type(exc).__name__),flush=True)
+        # Avoid printing the same authentication error for every school record.
+        if not pending or pending.get('error_message')!=getattr(exc,'safe_code',None):
+            print('    [RETRY] DRIVE | '+getattr(exc,'safe_code',type(exc).__name__),flush=True)
 
 def retry(row,gateway,state,queue,report,session):
     source=row.get('source') or {};kind=source.get('kind');ident=source.get('record_id')

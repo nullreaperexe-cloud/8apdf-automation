@@ -257,6 +257,33 @@ class Core(unittest.TestCase):
         self.assertEqual(row['failure_count'],1)
         self.assertNotIn('secret',json.dumps(row))
         self.assertNotIn('"private"',json.dumps(row))
+    def test_drive_oauth_prefers_complete_packed_credentials(self):
+        import drive_backup as db
+        packed={'client_id':'packed-id','client_secret':'packed-secret','refresh_token':'packed-token'}
+        with patch.dict(os.environ,{'GDRIVE_BACKUP_OAUTH_JSON':json.dumps(packed),'GDRIVE_BACKUP_CLIENT_ID':'other-id','GDRIVE_BACKUP_CLIENT_SECRET':'other-secret','GDRIVE_BACKUP_REFRESH_TOKEN':'other-token'},clear=True):
+            sets=db.credential_sets()
+            self.assertEqual(sets[0],('packed',packed))
+            self.assertEqual(sets[1][1]['client_id'],'other-id')
+            self.assertEqual(sets[1][1]['refresh_token'],'other-token')
+    def test_drive_oauth_nested_client_token(self):
+        import drive_backup as db
+        with patch.dict(os.environ,{'GDRIVE_BACKUP_OAUTH_JSON':json.dumps({'installed':{'client_id':'id','client_secret':'secret'}}),'GDRIVE_BACKUP_REFRESH_TOKEN':'token'},clear=True):
+            self.assertEqual(db.credential_sets()[0][1],{'client_id':'id','client_secret':'secret','refresh_token':'token'})
+    def test_drive_oauth_fallback_and_safe_error(self):
+        import drive_backup as db
+        failed=Mock();failed.__enter__=Mock(return_value=failed);failed.__exit__=Mock(return_value=False)
+        failed.ok=False;failed.status_code=400;failed.json.return_value={'error':'invalid_grant','error_description':'never log this'}
+        success=Mock();success.__enter__=Mock(return_value=success);success.__exit__=Mock(return_value=False)
+        success.ok=True;success.json.return_value={'access_token':'test-token'}
+        with patch.object(db.requests,'post',side_effect=[failed,success]) as post:
+            self.assertEqual(db.refresh_access([('packed',{}),('separate',{})])['access_token'],'test-token')
+            self.assertEqual(post.call_count,2)
+        with patch.object(db.requests,'post',return_value=failed):
+            with self.assertRaisesRegex(db.BackupError,'^drive_oauth_invalid_grant$'):db.refresh_access([('packed',{})])
+    def test_drive_oauth_does_not_mix_mismatched_clients(self):
+        import drive_backup as db
+        with patch.dict(os.environ,{'GDRIVE_BACKUP_OAUTH_JSON':json.dumps({'web':{'client_id':'id','client_secret':'secret'}}),'GDRIVE_BACKUP_CLIENT_ID':'other','GDRIVE_BACKUP_REFRESH_TOKEN':'token'},clear=True):
+            with self.assertRaisesRegex(db.BackupError,'drive_oauth_credentials_incomplete'):db.credential_sets()
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)
