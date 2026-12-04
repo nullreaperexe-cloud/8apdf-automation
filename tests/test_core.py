@@ -41,11 +41,11 @@ class Core(unittest.TestCase):
         response=Mock()
         response.__enter__=Mock(return_value=response)
         response.__exit__=Mock(return_value=False)
-        response.json.return_value={'choices':[{'message':{'content':'Science homework'}}]}
+        response.json.return_value={'choices':[{'message':{'content':'{"title":"Science homework","description":"Complete the science homework."}'}}]}
         with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(ann.requests,'post',return_value=response) as post:
             self.assertEqual(ann.ai_title('Science homework for all students')[0:2],('Science homework','complete'))
             self.assertIn('/ai/v1/chat/completions',post.call_args.args[0])
-            response.json.return_value={'choices':[{'message':{'content':'Invented exam'}}]}
+            response.json.return_value={'choices':[{'message':{'content':'{"title":"Invented exam","description":"Attend the invented exam."}'}}]}
             self.assertEqual(ann.ai_title('Science homework for all students')[1],'pending')
     def test_message_retry_not_abandoned(self):
         with tempfile.TemporaryDirectory() as t:
@@ -152,6 +152,24 @@ class Core(unittest.TestCase):
         with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(cm.requests,'post',return_value=response):
             copy,status,_=cm.generate('Science tests for reference')
             self.assertEqual(status,'complete');self.assertEqual(copy['title'],'Science Test Revision')
+    def test_cloudflare_wrapped_and_fenced_response(self):
+        import card_metadata as cm
+        obj={'title':'Science Revision','description':'Review the science test papers.'}
+        self.assertEqual(cm.parse_response({'result':{'response':obj}}),obj)
+        self.assertEqual(cm.parse_response({'choices':[{'message':{'content':'```json\n'+json.dumps(obj)+'\n```'}}]}),obj)
+        self.assertIsNone(cm.parse_response({'choices':[{'message':{'content':None}}]}))
+    def test_ai_pending_repair(self):
+        from sync import retry_ai
+        import card_metadata as cm
+        with tempfile.TemporaryDirectory() as t:
+            st=State(t);q=Queue(st);r=Report('normal');gateway=Mock()
+            gateway.rows={'announcement':[{'id':'x','ai_status':'pending','original_message':'Science tests for reference','raw':{}}]}
+            gateway.update_metadata.return_value=True
+            q.fail('ai-x','ai_metadata',RuntimeError(),{'record_id':'x'})
+            with patch.object(cm,'generate',return_value=({'title':'Science Revision','description':'Review the science tests.'},'complete','model')):
+                retry_ai('ai-x',st.data['retry_queue']['ai-x'],gateway,st,q,r)
+            self.assertNotIn('ai-x',st.data['retry_queue']);gateway.update_metadata.assert_called_once()
+            self.assertEqual(r.data['metadata_updated'],1)
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

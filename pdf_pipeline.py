@@ -51,8 +51,6 @@ def build(url,data,message,order=0,enhance=False):
     ident='edusecure-'+sha(canonical_url(url))
     copy=fallback(original,detail,evidence,'pdf');final_title=copy['title']
     if enhance:
-        from announcement_pipeline import ai_title
-        generated,status,_=ai_title(final_title)
-        if generated:final_title=generated
-        print('    PDF title evidence validation: '+status,flush=True)
+        from card_metadata import generate
+        copy,status,_=generate(original,detail,evidence,'pdf');final_title=copy['title']
     return {'id':ident,'title':final_title,'subject':subject(original+' '+evidence),'description':copy['description'],'pdf_url':url,'source_date':message['date']+'T00:00:00Z' if message['date'] else None,'order':order,'created_at':now()},digest

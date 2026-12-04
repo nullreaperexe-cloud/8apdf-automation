@@ -153,7 +153,7 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
                     outcomes.append(result)
                     if result=='inserted' and record['ai_status']=='pending' and publishing(mode):
                         # Existing gateway exposes insert/duplicate, not metadata update. Preserve fallback and report pending for manual/backend upgrade.
-                        report.warn('ai_metadata_pending_update_contract_required')
+                        report.warn('ai_metadata_retry_pending')
                         queue.fail('ai-'+message['id'],'ai_metadata',Pending('AI temporarily unavailable'),{'record_id':message['id']})
                 else:report.inc('private_messages_skipped')
             except Exception as e:
@@ -176,19 +176,27 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
         report.save(state)
 
 def retry_ai(key,row,gateway,state,queue,report):
-    ident=row['source']['record_id']
-    current=next((r for r in gateway.rows['announcement'] if r.get('id')==ident or r.get('source_message_id')==ident),None)
-    if not current:
-        queue.fail(key,'ai_metadata',Pending('Published record not found'),row['source']);return
-    if current.get('ai_status')=='complete':queue.clear(key);return
-    evidence=str(current.get('original_message') or '')+'\n'+str(current.get('description') or '')
-    if private(evidence):queue.clear(key);report.warn('private_ai_retry_blocked');return
-    title,status,model=announcement.ai_title(evidence)
-    if status!='complete':queue.fail(key,'ai_metadata',Pending('AI unavailable'),row['source']);return
-    # Do not invent an Edge action. Keep the validated result pending an authorized update contract.
-    updated={**row,'status':'pending_backend_update','validated_title':title,'model':model}
-    state.set('retry_queue',key,updated);state.set('failed_items',key,updated)
-    report.warn('ai_metadata_ready_backend_update_required')
+    source=row.get('source') or {};ident=source.get('record_id')
+    try:
+        current=next((r for r in gateway.rows['announcement'] if r.get('id')==ident or r.get('source_message_id')==ident),None)
+        if not current:
+            queue.fail(key,'ai_metadata',Pending('published_record_not_found'),source);return
+        if current.get('ai_status')=='complete':queue.clear(key);return
+        original=str(current.get('original_message') or '')
+        raw=current.get('raw') or {};detail=str(raw.get('detail_text') or current.get('description') or '') if isinstance(raw,dict) else str(current.get('description') or '')
+        if not original.strip() or private(original,detail):
+            report.warn('ai_retry_requires_review');queue.fail(key,'ai_metadata',Pending('source_unavailable_or_private'),source,permanent=True);return
+        copy,status,model=card_metadata.generate(original,detail)
+        if status!='complete':
+            queue.fail(key,'ai_metadata',Pending('ai_metadata_pending'),source);return
+        if not gateway.update_metadata('announcement',current,copy,model):
+            queue.fail(key,'ai_metadata',Pending('metadata_update_not_confirmed'),source);return
+        current['ai_status']='complete';current['ai_model']=model
+        queue.clear(key);report.inc('metadata_updated')
+        log('    [OK] ANNOUNCEMENT | pending AI metadata repaired')
+    except Exception as exc:
+        queue.fail(key,'ai_metadata',exc,source);report.error(key,exc)
+        log('    [RETRY] AI metadata | '+error_code(exc))
 
 def cycle(state,report,mode):
     report.inc('cycles')
@@ -206,9 +214,11 @@ def cycle(state,report,mode):
         browser.login(driver);log('     Login confirmed');checkpoint()
         if mode!='audit' and publishing(mode):
             log('[03] Recovering pending items')
+            ai_retries=0
             for key,row in queue.due().items():
                 if row['kind']=='ai_metadata':
-                    report.inc('announcements_retried');retry_ai(key,row,gateway,state,queue,report);continue
+                    if ai_retries>=3:continue
+                    ai_retries+=1;report.inc('announcements_retried');retry_ai(key,row,gateway,state,queue,report);continue
                 if row['kind']!='message':continue
                 report.inc('source_messages_retried');process(driver,row['source'],gateway,state,queue,report,mode);seen.add(key)
                 checkpoint()

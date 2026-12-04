@@ -37,7 +37,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/google/gemma-4-26b-a4b-it' }}
+          CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct-fast' }}
         run: |
           python - <<'PY'
           import os
@@ -48,7 +48,7 @@ jobs:
               copy, status, _ = generate('Science homework: Read chapter 2.')
               print('Cloudflare synthetic test:', status)
               if status != 'complete':
-                  print('::warning::Cloudflare title validation unsuccessful; deterministic fallback remains available')
+                  print('::warning::Cloudflare metadata check unsuccessful; safe fallback remains available')
           PY
   sync:
     needs: validate
@@ -68,7 +68,7 @@ jobs:
       EDUSECURE_ALLOWED_HOSTS: ${{ vars.EDUSECURE_ALLOWED_HOSTS || 'edusecure.org,www.edusecure.org' }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/google/gemma-4-26b-a4b-it' }}
+      CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct-fast' }}
       GDRIVE_BACKUP_OAUTH_JSON: ${{ secrets.GDRIVE_BACKUP_OAUTH_JSON }}
       GDRIVE_BACKUP_CLIENT_ID: ${{ secrets.GDRIVE_BACKUP_CLIENT_ID }}
       GDRIVE_BACKUP_CLIENT_SECRET: ${{ secrets.GDRIVE_BACKUP_CLIENT_SECRET }}

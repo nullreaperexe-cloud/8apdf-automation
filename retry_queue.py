@@ -9,11 +9,11 @@ class Queue:
         now=time.time(); old=self.state.data['retry_queue'].get(key,{})
         n=old.get('attempt_count',0)+1
         # Never persist arbitrary exception strings, signed URLs, or unreviewed student text.
-        row={'identity':key,'kind':kind,'error_type':type(exc).__name__,'error_message':getattr(exc,'safe_code','operation_failed'),'attempt_count':n,'first_seen':old.get('first_seen',now),'last_attempt':now,'next_attempt':now+backoff(n),'source':source or {},'status':'permanently_failed' if permanent or (kind!='message' and n>=MAX_ATTEMPTS) else 'retry_pending'}
+        row={'identity':key,'kind':kind,'error_type':type(exc).__name__,'error_message':getattr(exc,'safe_code','operation_failed'),'attempt_count':n,'first_seen':old.get('first_seen',now),'last_attempt':now,'next_attempt':now+backoff(n),'source':source or {},'status':'permanently_failed' if permanent or (kind not in ('message','ai_metadata') and n>=MAX_ATTEMPTS) else 'retry_pending'}
         self.state.set('retry_queue',key,row); self.state.set('failed_items',key,row)
         return row['status']
     def due(self):
-        return {k:v for k,v in self.state.data['retry_queue'].items() if v['status']=='retry_pending' and v['next_attempt']<=time.time()}
+        return {k:v for k,v in self.state.data['retry_queue'].items() if (v['status']=='retry_pending' or (v.get('kind')=='ai_metadata' and v['status']=='pending_backend_update')) and v['next_attempt']<=time.time()}
     def clear(self,key):
         for name in ('retry_queue','failed_items'):
             self.state.data[name].pop(key,None); self.state.save(name)
