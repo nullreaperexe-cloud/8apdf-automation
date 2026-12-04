@@ -88,6 +88,11 @@ class Core(unittest.TestCase):
         self.assertTrue(s.detail_detect(old,new,'Circular Dec 04, 2026 Computer Kindly be informed PDF of all chapters'))
         self.assertFalse(s.detail_detect(old,{**new,'body':'Unrelated notice about sports','message_headings':1},'Computer Kindly be informed PDF of all chapters'))
         self.assertFalse(s.detail_detect(old,{**new,'dashboard_rows':5},'Computer Kindly be informed PDF of all chapters'))
+        # Actual observed EduSecure postback: detail route, matching preview,
+        # one retained dashboard link and one message heading.
+        self.assertTrue(s.detail_detect(old,{**new,'dashboard_rows':1},'Computer Kindly be informed PDF of all chapters'))
+        self.assertFalse(s.detail_detect(old,{**new,'dashboard_rows':1,'message_headings':3},'Computer Kindly be informed PDF of all chapters'))
+        self.assertFalse(s.detail_detect(old,{**new,'dashboard_rows':1,'login':True},'Computer Kindly be informed PDF of all chapters'))
     def test_future_pdf_notice(self):
         from sync import promised_attachment
         self.assertFalse(promised_attachment('PDF of all chapters done will be shared after exams.'))

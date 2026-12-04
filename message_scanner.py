@@ -150,7 +150,13 @@ def detail_detect(before,after,preview,expected_url=''):
     if after.get('login') or (before['body']==after['body'] and before['url']==after['url'] and before.get('scope_text')==after.get('scope_text')):return False
     if after.get('scope_text') and after.get('scope_text')!=before.get('scope_text') and evidence_match(preview,after['scope_text']):return True
     if expected_url and after['url']!=before['url'] and after['url'].split('#')[0]==expected_url.split('#')[0] and after.get('cards',0)==0 and len(norm(after['body']))>20:return True
-    if after['url']!=before['url'] and detail_route(after['url']) and evidence_match(preview,after['body']) and after.get('dashboard_rows',0)==0 and after.get('message_headings',0)<=1:return True
+    # Legacy real_click_message_v29 treats changed URL after a real click as success.
+    # Preserve that transition, with authorization and message-evidence checks.
+    # The detail page can retain ONE grdDashContents link (observed live).
+    # Counting that link as a whole dashboard produced false OpenFailed errors.
+    rows=after.get('dashboard_rows',0)
+    single_message=after.get('message_headings',0)<=1 and rows<=1
+    if after['url']!=before['url'] and detail_route(after['url']) and evidence_match(preview,after['body']) and single_message:return True
     if after.get('detail') and not before.get('detail') and after.get('cards',0)==0 and (evidence_match(preview,after['body']) or (norm(preview).casefold() in norm(after['body']).casefold() and bool(norm(preview)))):return True
     if before.get('cards',0)>after.get('cards',0) and after.get('cards',0)==0 and evidence_match(preview,after['body']):return True
     return False
@@ -195,7 +201,11 @@ def open_card(driver,card):
         try:return WebDriverWait(driver,seconds,poll_frequency=.35).until(inspect)
         except TimeoutException:return None
     def accept(result):
-        print('    OPEN verified; isolated modal='+str(bool(result.get('scope_text'))),flush=True)
+        # Legacy wait_ready + settle before reading attachment controls.
+        from selenium.webdriver.support.ui import WebDriverWait
+        WebDriverWait(driver,10).until(lambda d:d.execute_script("return document.readyState") in ('interactive','complete'))
+        time.sleep(0.45)
+        print('    OPEN verified (legacy click/navigation); isolated modal='+str(bool(result.get('scope_text'))),flush=True)
         return result.get('scope_text') or result['body']
     reason='locator_not_found'
     for c in candidates[:1]:
@@ -204,10 +214,12 @@ def open_card(driver,card):
             try:
                 driver.switch_to.window(origin)
                 el=driver.find_element(By.CSS_SELECTOR,selector)
-                driver.execute_script("arguments[0].scrollIntoView({block:'center',inline:'nearest'});",el)
-                try:ActionChains(driver).move_to_element(el).pause(.12).click().perform()
+                # Same click sequence as legacy real_click_message_v29.
+                driver.execute_script("arguments[0].scrollIntoView({block:'center', inline:'center'});",el)
+                time.sleep(0.12)
+                try:ActionChains(driver).move_to_element(el).pause(0.12).click().perform()
                 except Exception:el.click()
-                result=wait(4)
+                result=wait(5 if idx==0 else 4)
                 if result:return accept(result)
                 current=snapshot(driver)
                 changed=current['url']!=before['url'] or current.get('scope_text')!=before.get('scope_text') or current['body']!=before['body']
