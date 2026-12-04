@@ -8,7 +8,7 @@ from metadata import private,sha,norm
 import card_metadata,drive_backup
 from state_store import State,lock
 from retry_queue import Queue
-from reports import Report,now
+from reports import Report,now,retry_in_scope
 from supabase_gateway import Gateway,health,canonical_url
 import browser,message_scanner as scan,attachment_extractor as attachments,pdf_pipeline as pdf,announcement_pipeline as announcement
 
@@ -103,6 +103,9 @@ def repair_card(gateway,kind,found,generate,state,report):
         state.set('sync_cursor',key,sha(norm(copy['title'])+'|'+norm(copy['description'])))
 
 def process(driver,card,gateway,state,queue,report,mode,in_section=False):
+    # Defence in depth: even a stale cached archive locator cannot publish.
+    if not browser.in_scope(card):
+        report.inc('out_of_scope_messages');return
     key=card['key']; state.transition(key,'discovered',locator=locator(card)); report.save(state)
     log(f"  [{report.data['source_messages_discovered']:04d}] {card['section']} | {card.get('date') or 'unknown'} | opening message")
     original_tabs=None;original_handle=None
@@ -245,10 +248,11 @@ def cycle(state,report,mode):
                     if ai_retries>=3:continue
                     ai_retries+=1;report.inc('announcements_retried');retry_ai(key,row,gateway,state,queue,report);continue
                 if row['kind']!='message':continue
+                if not browser.in_scope(row.get('source')):continue
                 report.inc('source_messages_retried');process(driver,row['source'],gateway,state,queue,report,mode);seen.add(key)
                 checkpoint()
         if mode=='retry':return
-        log('[04] Scanning school messages')
+        log('[04] Scanning Dashboard only (archive sections disabled)')
         for section in browser.SECTIONS:
             try:
                 log('\n--- '+section.upper()+' ---')
@@ -281,19 +285,20 @@ def cycle(state,report,mode):
                 complete=False;report.error('section:'+section,e);log(f'SECTION incomplete [{section}]: {type(e).__name__}');checkpoint()
         if publishing(mode):
             for key,row in list(state.data['message_state'].items()):
-                if key in seen or row.get('status') not in {'discovered','opened','attachment_scan_started','attachment_found','retry_pending'} or not row.get('locator'):continue
+                if key in seen or row.get('status') not in {'discovered','opened','attachment_scan_started','attachment_found','retry_pending'} or not browser.in_scope(row.get('locator')):continue
                 q=state.data['retry_queue'].get(key)
                 if q and (q['status']=='permanently_failed' or q['next_attempt']>time.time()):continue
                 log('  Recovering persisted discovery: '+key)
                 process(driver,row['locator'],gateway,state,queue,report,mode);checkpoint()
         report.data['dashboard_bottom_confirmed']=complete
-        report.data['reconciliation_complete']=bool(mode in ('full','audit') and complete and not report.data['failures'] and not state.data['retry_queue'])
-        state.set('sync_cursor','last_cycle',{'at':now(),'mode':mode,'all_sections_bottom':complete})
+        active=[v for v in state.data['retry_queue'].values() if retry_in_scope(v)]
+        report.data['reconciliation_complete']=bool(mode in ('full','audit') and complete and not report.data['failures'] and not active)
+        state.set('sync_cursor','last_cycle',{'at':now(),'mode':mode,'scope':'Dashboard','all_sections_bottom':complete})
         # Backups are performed after individual confirmed publications, not at cycle end.
         log('\n========== CYCLE SUMMARY ==========')
         for field in ('source_messages_discovered','source_messages_opened','source_messages_failed','attachments_found','pdf_uploaded','pdf_duplicates','announcements_created','announcement_duplicates','private_messages_skipped','drive_backed_up','drive_backup_failed'):
             log(f'{field}: {report.data[field]}')
-        log(f"Missing records (audit): {len(report.data['missing_items'])}; all sections bottom confirmed: {complete}")
+        log(f"Missing records (audit): {len(report.data['missing_items'])}; Dashboard bottom confirmed: {complete}")
     finally:
         driver.quit()
         log('Chrome closed')

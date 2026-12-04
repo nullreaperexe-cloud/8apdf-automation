@@ -284,6 +284,33 @@ class Core(unittest.TestCase):
         import drive_backup as db
         with patch.dict(os.environ,{'GDRIVE_BACKUP_OAUTH_JSON':json.dumps({'web':{'client_id':'id','client_secret':'secret'}}),'GDRIVE_BACKUP_CLIENT_ID':'other','GDRIVE_BACKUP_REFRESH_TOKEN':'token'},clear=True):
             with self.assertRaisesRegex(db.BackupError,'drive_oauth_credentials_incomplete'):db.credential_sets()
+    def test_dashboard_is_only_allowed_section(self):
+        import browser
+        self.assertEqual(browser.SECTIONS,('Dashboard',))
+        driver=Mock()
+        for section in ('Circular','Announcement','School Diary','Homework','Classwork'):
+            self.assertFalse(browser.section(driver,section))
+        driver.get.assert_not_called()
+        from config import START_URL
+        driver.current_url=START_URL
+        with patch.object(browser.time,'sleep'):
+            self.assertTrue(browser.section(driver,'Dashboard'))
+        driver.get.assert_called_once_with(START_URL)
+    def test_archive_retry_cannot_open_or_publish(self):
+        from reports import retry_in_scope
+        with tempfile.TemporaryDirectory() as t:
+            st=State(t);r=Report('normal');q=Queue(st);gw=Mock();driver=Mock()
+            card={'key':'archive','section':'Circular','offset':0,'card':'#x'}
+            q.fail('archive','message',RuntimeError(),card)
+            q.fail('dashboard','message',RuntimeError(),{'section':'Dashboard'})
+            process(driver,card,gw,st,q,r,'normal',in_section=True)
+            driver.assert_not_called();gw.assert_not_called()
+            self.assertFalse(retry_in_scope(st.data['retry_queue']['archive']))
+            self.assertTrue(retry_in_scope(st.data['retry_queue']['dashboard']))
+            r.save(st)
+            self.assertEqual(r.data['remaining_retry_items'],1)
+            self.assertEqual(r.data['out_of_scope_messages'],1)
+            self.assertIn('archive',st.data['retry_queue'])
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

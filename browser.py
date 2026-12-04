@@ -2,7 +2,10 @@ import os,time,re
 from pathlib import Path
 from config import START_URL,allowed_url
 
-SECTIONS=('Dashboard','Circular','Announcement','School Diary','Homework','Classwork')
+SECTIONS=('Dashboard',)
+
+def in_scope(card):
+    return isinstance(card,dict) and card.get('section')=='Dashboard'
 
 def create():
     from selenium import webdriver
@@ -30,16 +33,12 @@ def login(d):
     WebDriverWait(d,25).until(logged)
 
 def section(d,name):
-    from selenium.webdriver.common.by import By
+    # Never navigate to the standalone historical Circular or other archives.
+    if name!='Dashboard':return False
     d.get(START_URL);time.sleep(.8)
-    if name=='Dashboard':return True
-    aliases={'Homework':['homework','home work'],'Classwork':['classwork','class work'],'Announcement':['announcement','announcements'],'Circular':['circular','circulars'],'School Diary':['school diary']}
-    for e in d.find_elements(By.CSS_SELECTOR,'a,button,[onclick],[role=button]'):
-        if e.is_displayed() and e.text.strip().casefold() in aliases.get(name,[]):
-            old=d.current_url;oldtext=d.find_element(By.TAG_NAME,'body').text;e.click();time.sleep(1.2)
-            if not allowed_url(d.current_url):raise RuntimeError('Unexpected section origin')
-            return old!=d.current_url or oldtext!=d.find_element(By.TAG_NAME,'body').text
-    return False
+    from urllib.parse import urlsplit
+    actual=urlsplit(d.current_url);expected=urlsplit(START_URL)
+    return allowed_url(d.current_url) and actual.path.casefold()==expected.path.casefold()
 
 def session(d):
     import requests

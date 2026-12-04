@@ -65,3 +65,6 @@ New PDF and announcement records use the AI editor's validated subject along wit
 
 ### Public repository safety
 See [PUBLIC_SETUP.md](PUBLIC_SETUP.md). Public sync is separate, opt-in, protected-environment based, and never exports plaintext state or raw detailed logs. Existing private workflow remains available. Do not switch visibility until historical Git data, logs, caches and artifacts are reviewed and cleaned, and server authorization is explicitly enabled.
+
+### Dashboard-only source scope
+All modes, including full and audit, scan only the configured EduSecure Dashboard.aspx feed. Circular, School Diary and homework cards visible in that feed are still processed individually. Standalone archive tabs are disabled. Cached message retries/discoveries from those tabs are parked, not deleted, and cannot open or publish new records. Existing confirmed records may still receive metadata repair or Drive backup; no new archive discovery is performed. Full reconciliation now means the entire available Dashboard feed, not the historical Circular archive. No existing database rows are deleted by this change.
