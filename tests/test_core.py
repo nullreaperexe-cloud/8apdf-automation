@@ -109,7 +109,7 @@ class Core(unittest.TestCase):
             st=State(t);r=Report('audit');gateway=Mock();gateway.find.return_value=None;self.assertEqual(confirm(gateway,'announcement',{'id':'x'},'audit',st,r),'missing');gateway.publish.assert_not_called();self.assertEqual(len(r.data['missing_items']),1)
     def test_legacy_normalized_duplicate(self):
         record={'id':'new','original_message':'Complete  homework','message_date':'2026-12-04T00:00:00Z','attachment_url':''}
-        row={'id':'old','published':True,'original_message':'complete homework','message_date':'2026-12-04','attachment_url':''}
+        row={'id':'edusecure-'+'a'*32,'published':True,'original_message':'complete homework','message_date':'2026-12-04','attachment_url':''}
         self.assertTrue(g.match(row,record,'announcement'))
         self.assertFalse(g.match({**row,'message_date':'2026-12-03'},record,'announcement'))
         self.assertFalse(g.match({**row,'attachment_url':'https://edusecure.org/a.pdf'},record,'announcement'))

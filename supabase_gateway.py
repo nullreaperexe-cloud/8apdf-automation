@@ -1,5 +1,5 @@
 """Existing OIDC Edge contract; all publication requires explicit confirmation."""
-import os, time, base64, json
+import os, time, base64, json, re
 from urllib.parse import urlsplit
 import requests
 from metadata import norm
@@ -54,7 +54,7 @@ def match(row, record, kind):
     # Same date and complete normalized source message support legacy cross-section dedupe.
     # Never compare title or date alone. Different known attachments must stay distinct.
     day=str(record.get('message_date') or '')[:10];old_day=str(row.get('message_date') or '')[:10]
-    return bool(day and day==old_day and str(row.get('attachment_url') or '')==str(record.get('attachment_url') or ''))
+    return bool(re.fullmatch(r'edusecure-[0-9a-f]{32}',str(sid or '')) and day and day==old_day and str(row.get('attachment_url') or '')==str(record.get('attachment_url') or ''))
 
 class Gateway:
     def __init__(self): self.refresh()
@@ -62,6 +62,7 @@ class Gateway:
         self.rows={'pdf':inventory('listMaterials'),'announcement':inventory('listAnnouncements')}
     def find(self,kind,record): return next((r for r in self.rows[kind] if match(r,record,kind)),None)
     def publish(self,kind,record):
+        if self.find(kind,record): return 'duplicate'
         # Refresh before each write so another completed writer is visible.
         self.refresh()
         if self.find(kind,record): return 'duplicate'
