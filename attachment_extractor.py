@@ -3,7 +3,8 @@ from urllib.parse import urljoin
 from config import allowed_url
 
 DOM=r'''
-const nodes=[...document.querySelectorAll('a[href],button,[onclick],iframe[src],embed[src],object[data],[data-url],[data-href]')];
+const root=document.querySelector('[data-apdf-detail-scope]')||document;
+const nodes=[...root.querySelectorAll('a[href],button,[onclick],iframe[src],embed[src],object[data],[data-url],[data-href]')];
 const path=e=>{if(e.id)return '#'+CSS.escape(e.id);let p=[];while(e&&e!==document.body){let n=1,s=e;while(s=s.previousElementSibling)if(s.tagName===e.tagName)n++;p.unshift(e.tagName.toLowerCase()+':nth-of-type('+n+')');e=e.parentElement;}return 'body>'+p.join('>')};
 return nodes.map(e=>({selector:path(e),label:(e.innerText||e.title||e.getAttribute('aria-label')||'').trim(),attrs:['href','src','data','data-url','data-href','onclick'].map(a=>e.getAttribute(a)||''),tag:e.tagName}));
 '''

@@ -69,6 +69,19 @@ class Core(unittest.TestCase):
         self.assertGreaterEqual(pr.stalled,8)
     def test_detail_without_url_change(self):
         old={'url':'same','body':'dashboard','detail':False,'cards':4};new={'url':'same','body':'Message details: homework','detail':True,'cards':0};self.assertTrue(s.detail_detect(old,new,'homework'));self.assertFalse(s.detail_detect(old,old,'homework'))
+    def test_scoped_modal_detection(self):
+        old={'url':'same','body':'Dashboard Science chapter exercise','cards':4,'scope_text':''}
+        new={**old,'scope_text':'Science chapter exercise complete questions','body':old['body']+' complete questions'}
+        self.assertTrue(s.detail_detect(old,new,'Science chapter exercise'))
+        self.assertFalse(s.detail_detect(old,{**new,'scope_text':'Fee payment portal'},'Science chapter exercise'))
+    def test_no_unrelated_attachment_transition(self):
+        old={'url':'same','body':'Dashboard Science chapter exercise','cards':4,'attachments':0}
+        new={**old,'body':old['body']+' unrelated','attachments':1}
+        self.assertFalse(s.detail_detect(old,new,'Science chapter exercise'))
+    def test_exact_url_does_not_accept_login(self):
+        old={'url':'dashboard','body':'Dashboard','cards':4}
+        new={'url':'detail','body':'Login page with form and password','cards':0,'login':True}
+        self.assertFalse(s.detail_detect(old,new,'homework','detail'))
     def test_failed_open_retry(self):
         card={'key':'abc','section':'Dashboard','offset':0,'card':'#x','text':'School circular','url':'https://edusecure.org/Announcement.aspx?Id=1'}
         with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}),patch('sync.browser.section',return_value=True),patch('sync.scan.restore_position'),patch('sync.scan.cards',return_value=[]),patch('sync.scan.open_card',side_effect=s.OpenFailed),patch('sync.browser.diagnostics'):

@@ -18,7 +18,7 @@ TERMINAL={'pdf_uploaded','announcement_uploaded','duplicate','private_skipped'}
 
 def locator(card):
     # Private data must not enter Actions cache. Keep exact detail locator only, and preview hash.
-    return {k:card.get(k) for k in ('key','section','offset','card','target','stable','url','date')}|{'preview_hash':sha(norm(card.get('text','')))}
+    return {k:card.get(k) for k in ('key','section','offset','card','target','stable','url','date','kind')}|{'preview_hash':sha(norm(card.get('text','')))}
 
 def eligible(card,mode,state):
     # Local completion and age alone never prove the remote record still exists.
@@ -48,6 +48,10 @@ def confirm(gateway,kind,record,mode,state,report,digest=None):
 def process(driver,card,gateway,state,queue,report,mode,in_section=False):
     key=card['key']; state.transition(key,'discovered',locator=locator(card)); report.save(state)
     log(f"  MESSAGE opening [{card['section']}] date={card.get('date') or 'unknown'} id={key}")
+    original_tabs=None;original_handle=None
+    try:
+        original_tabs=set(driver.window_handles);original_handle=driver.current_window_handle
+    except (TypeError,AttributeError):pass
     try:
         if not in_section and not browser.section(driver,card['section']):raise Pending('Section missing')
         # Reacquire exact current preview if restoring a retry locator.
@@ -106,10 +110,17 @@ def process(driver,card,gateway,state,queue,report,mode,in_section=False):
         status='duplicate' if outcomes and all(x=='duplicate' for x in outcomes) else ('pdf_uploaded' if pdf_count else 'announcement_uploaded') if outcomes else 'private_skipped'
         state.transition(key,status,source_message_id=message['id']);queue.clear(key)
     except Exception as e:
-        report.inc('source_messages_failed');report.error(key,e);log(f'    FAILED [{type(e).__name__}]; retained for recovery')
+        report.inc('source_messages_failed');report.error(key,e);log(f'    FAILED [{type(e).__name__}:{getattr(e,"safe_code","operation_failed")}]; retained for recovery')
         if not publishing(mode):state.transition(key,'audit_failed');browser.diagnostics(driver,state.root,key);return
         status=queue.fail(key,'message',e,locator(card));state.transition(key,status,locator=locator(card));browser.diagnostics(driver,state.root,key)
-    finally:report.save(state)
+    finally:
+        if original_tabs is not None:
+            try:
+                for h in set(driver.window_handles)-original_tabs:
+                    driver.switch_to.window(h);driver.close()
+                if original_handle in driver.window_handles:driver.switch_to.window(original_handle)
+            except Exception:log('    Browser tab cleanup deferred')
+        report.save(state)
 
 def retry_ai(key,row,gateway,state,queue,report):
     ident=row['source']['record_id']

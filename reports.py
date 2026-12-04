@@ -9,7 +9,7 @@ class Report:
     def __init__(self,mode):
         self.data={k:0 for k in COUNTS}; self.data.update(run_id=str(uuid4()),started_at=now(),finished_at=None,mode=mode,dashboard_bottom_confirmed=False,reconciliation_complete=False,failures=[],warnings=[],missing_items=[])
     def inc(self,key,n=1): self.data[key]+=n
-    def error(self,key,exc): self.data['failures'].append({'identity':key,'type':type(exc).__name__})
+    def error(self,key,exc): self.data['failures'].append({'identity':key,'type':type(exc).__name__,'reason':getattr(exc,'safe_code','operation_failed')})
     def warn(self,code): self.data['warnings'].append(code)
     def save(self,state,finish=False):
         self.data['remaining_retry_items']=len(state.data['retry_queue'])
