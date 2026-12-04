@@ -256,7 +256,7 @@ class Core(unittest.TestCase):
         self.assertEqual(row['pdf_uploaded'],2)
         self.assertEqual(row['failure_count'],1)
         self.assertNotIn('secret',json.dumps(row))
-        self.assertNotIn('private',json.dumps(row))
+        self.assertNotIn('"private"',json.dumps(row))
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

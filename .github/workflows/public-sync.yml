@@ -15,7 +15,29 @@ on:
 permissions:
   contents: read
 jobs:
+  validate:
+    name: Offline quality checks
+    if: ${{ !github.event.repository.private && github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.ref == 'refs/heads/main' && vars.PUBLIC_SYNC_READY == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Load trusted main branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install libraries
+        run: python -m pip install -r requirements.txt
+      - name: Check code, tests and workflow syntax
+        run: |
+          python -m py_compile *.py
+          python -m unittest discover -v
+          python -c "import yaml; yaml.safe_load(open('.github/workflows/public-sync.yml'))"
   sync:
+    needs: validate
     name: Protected Library Worker
     if: ${{ !github.event.repository.private && github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.ref == 'refs/heads/main' && vars.PUBLIC_SYNC_READY == '1' && vars.SYNC_ENABLE_PUBLISH == '1' }}
     environment: production-sync
@@ -64,11 +86,8 @@ jobs:
           python-version: '3.12'
       - name: Install libraries
         run: python -m pip install -r requirements.txt
-      - name: Quality and security tests
-        run: |
-          python -m py_compile *.py
-          python -m unittest discover -v
-          python -c "from sealed_state import cipher; cipher()"
+      - name: Verify encryption key
+        run: python -c "from sealed_state import cipher; cipher()" >/dev/null 2>&1 || { echo 'Missing or invalid state encryption key'; exit 1; }
       - name: Prepare EduSecure browser
         uses: browser-actions/setup-chrome@v1
       - name: Restore encrypted progress

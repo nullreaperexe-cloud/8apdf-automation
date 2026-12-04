@@ -53,7 +53,11 @@ def main():
         if rc:total['warnings'].append('cycle_exit_'+str(rc))
         total['cycle_reports'].append({'cycle':total['cycles'],'exit':rc,'mode':env.get('SYNC_MODE',MODE),'finished_at':now()})
         total['finished_at']=now();atomic_write(ROOT/'worker_report.json',total)
-        print(f'Cycle exit={rc}; discovered={row.get("source_messages_discovered",0)} opened={row.get("source_messages_opened",0)} failures={len(row.get("failures",[]))}',flush=True)
+        if PUBLIC_SAFE:
+            from public_report import safe_report
+            counts=safe_report(row)
+            print(f"Cycle exit={rc}; discovered={counts['source_messages_discovered']} opened={counts['source_messages_opened']} failures={counts['failure_count']}",flush=True)
+        else:print(f'Cycle exit={rc}; discovered={row.get("source_messages_discovered",0)} opened={row.get("source_messages_opened",0)} failures={len(row.get("failures",[]))}',flush=True)
         if MODE!='normal':break
         until=min(deadline,started+interval)
         while not STOP and time.monotonic()<until:time.sleep(min(2,max(0,until-time.monotonic())))
