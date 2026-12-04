@@ -50,3 +50,6 @@ Offline tests cover IDs, same-date distinction, multiple attachment extraction, 
 
 ### Live progress
 The worker logs login, scroll position, each message identity/date, verified opening, attachment validation, duplicate/missing/publication status, and section failures. It processes each visible batch before advancing. Logs omit raw school text and credentials. Pushes supersede the old run; schedules never cancel a running worker. Audit remains read-only. A long historical audit can exceed a five-minute interval; it is serialized, not overlapped.
+
+### Live audit → immediate publication
+With `SYNC_ENABLE_PUBLISH=1`, push and scheduled runs select normal mode. Each eligible record is compared with the Supabase inventory; only missing records are enhanced and immediately submitted through the authenticated gateway, without waiting for the whole history scan. The backend refreshes the duplicate check before writes. Explicit `audit` mode never writes, even with publication enabled. Actual PDF validation, privacy and retry gates remain in force. A scan can take longer than five minutes; overlapping cycles are not launched.

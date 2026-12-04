@@ -107,6 +107,23 @@ class Core(unittest.TestCase):
     def test_audit(self):
         with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}):
             st=State(t);r=Report('audit');gateway=Mock();gateway.find.return_value=None;self.assertEqual(confirm(gateway,'announcement',{'id':'x'},'audit',st,r),'missing');gateway.publish.assert_not_called();self.assertEqual(len(r.data['missing_items']),1)
+    def test_live_audit_then_immediate_publish(self):
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}):
+            st=State(t);r=Report('normal');gateway=Mock()
+            gateway.find.return_value=None;gateway.publish.return_value='inserted'
+            events=[]
+            gateway.find.side_effect=lambda *args:events.append('audit')
+            gateway.publish.side_effect=lambda *args:(events.append('publish') or 'inserted')
+            record={'id':'x'}
+            self.assertEqual(confirm(gateway,'announcement',record,'normal',st,r,enhance=lambda row:events.append('enhance')),'inserted')
+            self.assertEqual(events,['audit','enhance','publish'])
+            self.assertEqual(r.data['announcements_created'],1)
+            self.assertEqual(r.data['records_audited'],1)
+    def test_live_duplicate_skips_ai_and_write(self):
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1'}):
+            st=State(t);r=Report('normal');gateway=Mock();gateway.find.return_value={'id':'x'};enhance=Mock()
+            self.assertEqual(confirm(gateway,'announcement',{'id':'x'},'normal',st,r,enhance=enhance),'duplicate')
+            enhance.assert_not_called();gateway.publish.assert_not_called()
     def test_legacy_normalized_duplicate(self):
         record={'id':'new','original_message':'Complete  homework','message_date':'2026-12-04T00:00:00Z','attachment_url':''}
         row={'id':'edusecure-'+'a'*32,'published':True,'original_message':'complete homework','message_date':'2026-12-04','attachment_url':''}

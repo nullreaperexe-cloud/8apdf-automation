@@ -6,7 +6,7 @@ on:
         description: Sync mode (audit is read-only)
         type: choice
         options: [audit, normal, full, retry]
-        default: audit
+        default: normal
   schedule:
     - cron: '2-59/5 * * * *'
   push:
@@ -126,7 +126,7 @@ jobs:
               print(f"**Mode:** {r['mode']}  |  **Cycles:** {r['cycles']}  |  **Failures:** {len(r['failures'])}")
               print('| Metric | Count |')
               print('|---|---:|')
-              for label,key in [('Messages discovered','source_messages_discovered'),('Messages opened','source_messages_opened'),('PDFs uploaded','pdf_uploaded'),('Announcements uploaded','announcements_created'),('Existing PDFs','pdf_duplicates'),('Existing announcements','announcement_duplicates'),('Private notices blocked','private_messages_skipped'),('Messages failed','source_messages_failed'),('Pending retries','remaining_retry_items')]:
+              for label,key in [('Messages discovered','source_messages_discovered'),('Messages opened','source_messages_opened'),('Records audited','records_audited'),('PDFs uploaded','pdf_uploaded'),('Announcements uploaded','announcements_created'),('Existing PDFs','pdf_duplicates'),('Existing announcements','announcement_duplicates'),('Private notices blocked','private_messages_skipped'),('Messages failed','source_messages_failed'),('Pending retries','remaining_retry_items')]:
                   print(f"| {label} | {r.get(key,0)} |")
               print(f"\n**Missing in audit:** {len(r.get('missing_items',[]))}  |  **All sections bottom confirmed:** {r.get('dashboard_bottom_confirmed',False)}")
               if r.get('failures'):
