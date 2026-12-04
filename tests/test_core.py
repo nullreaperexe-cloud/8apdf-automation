@@ -226,6 +226,8 @@ class Core(unittest.TestCase):
     def test_subject_classification_and_aliases(self):
         from subject_classifier import classify,validate_subject
         self.assertEqual(classify('Computer Science: Data Science and Python'), 'Computer')
+        self.assertEqual(classify('COMPUTER SCIENCE: DATA SCIENCE'), 'Computer')
+        self.assertEqual(classify('Social Science: Judiciary'), 'Social Science')
         self.assertEqual(classify('Economics: Population Dynamics'), 'Social Science')
         self.assertEqual(classify('Political Science: Judiciary'), 'Social Science')
         self.assertEqual(classify('ਪਾਠ ਮਾਂ ਦੇ ਪ੍ਰਸ਼ਨ ਉੱਤਰ'), 'Punjabi')
@@ -236,6 +238,25 @@ class Core(unittest.TestCase):
         self.assertIsNone(validate_subject('Science','Computer Science: Python'))
         self.assertEqual(validate_subject('Economics','Economics: Population Dynamics'),'Social Science')
         self.assertIsNone(validate_subject('Random Label','Read chapter 1'))
+    def test_public_state_encrypted_and_authenticated(self):
+        from sealed_state import seal,restore
+        from cryptography.fernet import Fernet,InvalidToken
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)/'source';target=Path(t)/'state.enc';dest=Path(t)/'restored'
+            st=State(root);st.set('retry_queue','x',{'locator':'sensitive source example'})
+            box=Fernet(Fernet.generate_key())
+            self.assertTrue(seal(root,target,box))
+            self.assertNotIn(b'sensitive source example',target.read_bytes())
+            self.assertTrue(restore(dest,target,box))
+            self.assertEqual(State(dest).data['retry_queue'],st.data['retry_queue'])
+            with self.assertRaises(InvalidToken):restore(dest,target,Fernet(Fernet.generate_key()))
+    def test_public_report_excludes_source_and_errors(self):
+        from public_report import safe_report
+        row=safe_report({'pdf_uploaded':2,'failures':[{'identity':'secret','reason':'private'}],'warnings':['private'],'missing_items':[{'url':'private'}]})
+        self.assertEqual(row['pdf_uploaded'],2)
+        self.assertEqual(row['failure_count'],1)
+        self.assertNotIn('secret',json.dumps(row))
+        self.assertNotIn('private',json.dumps(row))
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)

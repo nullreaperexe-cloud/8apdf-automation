@@ -25,7 +25,7 @@ def canonical(value,kind):
 def evidence_subjects(text):
     text=norm(text)
     # Composite subjects must not vote for standalone Science or mathematics.
-    text=re.sub(r'\b(?:computer science|data science|political science|social science)\b',lambda m: m.group(0).replace(' science','_science'),text,flags=re.I)
+    text=re.sub(r'\b(?:computer science|data science|political science|social science)\b',lambda m: m.group(0).casefold().replace(' science','_science'),text,flags=re.I)
     hits=set()
     for name,p in PATTERNS.items():
         test=text

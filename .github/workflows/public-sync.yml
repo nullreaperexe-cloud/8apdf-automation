@@ -1,0 +1,128 @@
+name: 8aPDF • Protected Public Sync
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Sync mode
+        type: choice
+        options: [normal, full, retry, audit]
+        default: normal
+  schedule:
+    - cron: '2-59/5 * * * *'
+  push:
+    branches: [main]
+    paths: ['**.py', 'requirements.txt', '.github/workflows/public-sync.yml']
+permissions:
+  contents: read
+jobs:
+  sync:
+    name: Protected Library Worker
+    if: ${{ !github.event.repository.private && github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.ref == 'refs/heads/main' && vars.PUBLIC_SYNC_READY == '1' && vars.SYNC_ENABLE_PUBLISH == '1' }}
+    environment: production-sync
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: 8apdf-edusecure-single-worker
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      SYNC_MODE: ${{ inputs.mode || 'normal' }}
+      SYNC_ENABLE_PUBLISH: '1'
+      SYNC_VERBOSE: '0'
+      PUBLIC_SAFE_LOGS: '1'
+      LOCAL_SENSITIVE_DIAGNOSTICS: '0'
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_OIDC_AUDIENCE: ${{ vars.SUPABASE_OIDC_AUDIENCE || '8apdf-supabase-sync' }}
+      EDUSECURE_USERNAME: ${{ secrets.EDUSECURE_USERNAME }}
+      EDUSECURE_PASSWORD: ${{ secrets.EDUSECURE_PASSWORD }}
+      EDUSECURE_PRIVATE_STUDENT_NAMES: ${{ secrets.EDUSECURE_PRIVATE_STUDENT_NAMES }}
+      EDUSECURE_ALLOWED_HOSTS: ${{ vars.EDUSECURE_ALLOWED_HOSTS || 'edusecure.org,www.edusecure.org' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_MODEL: ${{ vars.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct-fast' }}
+      GDRIVE_BACKUP_ENABLED: '1'
+      GDRIVE_BACKUP_OAUTH_JSON: ${{ secrets.GDRIVE_BACKUP_OAUTH_JSON }}
+      GDRIVE_BACKUP_CLIENT_ID: ${{ secrets.GDRIVE_BACKUP_CLIENT_ID }}
+      GDRIVE_BACKUP_CLIENT_SECRET: ${{ secrets.GDRIVE_BACKUP_CLIENT_SECRET }}
+      GDRIVE_BACKUP_REFRESH_TOKEN: ${{ secrets.GDRIVE_BACKUP_REFRESH_TOKEN }}
+      GDRIVE_BACKUP_FOLDER_ID: ${{ secrets.GDRIVE_BACKUP_FOLDER_ID }}
+      SYNC_STATE_KEY: ${{ secrets.SYNC_STATE_KEY }}
+      WORKER_DURATION_MINUTES: '300'
+      WORKER_INTERVAL_SECONDS: '300'
+      WORKER_CYCLE_TIMEOUT_SECONDS: '14400'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - name: Load trusted main branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install libraries
+        run: python -m pip install -r requirements.txt
+      - name: Quality and security tests
+        run: |
+          python -m py_compile *.py
+          python -m unittest discover -v
+          python -c "from sealed_state import cipher; cipher()"
+      - name: Prepare EduSecure browser
+        uses: browser-actions/setup-chrome@v1
+      - name: Restore encrypted progress
+        if: ${{ env.SYNC_MODE != 'audit' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .runtime-sealed/state.enc
+          key: encrypted-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: encrypted-state-v1-
+      - name: Unlock private progress
+        if: ${{ env.SYNC_MODE != 'audit' }}
+        run: python sealed_state.py restore
+      - name: Verify protected database connection
+        run: |
+          python - <<'PY'
+          from supabase_gateway import health
+          try: health()
+          except Exception: raise SystemExit('Protected database authorization failed')
+          print('Database authorization verified')
+          PY
+      - name: Sync library and Drive backups
+        run: python -u worker_loop.py
+      - name: Encrypt progress checkpoint
+        id: seal
+        if: ${{ always() && env.SYNC_MODE != 'audit' && !cancelled() }}
+        run: python sealed_state.py seal
+      - name: Save encrypted checkpoint
+        if: ${{ always() && steps.seal.outcome == 'success' && env.SYNC_MODE != 'audit' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .runtime-sealed/state.enc
+          key: encrypted-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish count-only report
+        if: always()
+        run: python public_report.py >> "$GITHUB_STEP_SUMMARY"
+      - name: Save sanitized report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-counts-${{ github.run_id }}
+          path: public-sync-report.json
+          if-no-files-found: ignore
+          retention-days: 3
+  successor:
+    name: Start successor worker
+    needs: sync
+    if: ${{ success() && !github.event.repository.private && vars.PUBLIC_SYNC_READY == '1' && vars.SYNC_ENABLE_PUBLISH == '1' && (inputs.mode == 'normal' || inputs.mode == '') }}
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request next five-hour worker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run public-sync.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=normal

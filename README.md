@@ -62,3 +62,6 @@ With existing Drive OAuth credentials and folder ID, every confirmed new publica
 
 ### AI subject classification
 New PDF and announcement records use the AI editor's validated subject along with title and description. Canonical labels match existing library categories; clear contradictions are rejected and safe deterministic classification is used if AI is unavailable. General school announcements remain General; administrative PDF circulars use Circular. Historical subject values are curated separately and the metadata repair endpoint does not overwrite them.
+
+### Public repository safety
+See [PUBLIC_SETUP.md](PUBLIC_SETUP.md). Public sync is separate, opt-in, protected-environment based, and never exports plaintext state or raw detailed logs. Existing private workflow remains available. Do not switch visibility until historical Git data, logs, caches and artifacts are reviewed and cleaned, and server authorization is explicitly enabled.

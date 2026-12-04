@@ -1,4 +1,6 @@
 .runtime/
+.runtime-sealed/
+public-sync-report.json
 .env
 .env.*
 !.env.example

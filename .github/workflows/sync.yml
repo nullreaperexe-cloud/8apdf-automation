@@ -14,10 +14,6 @@ on:
     paths: ['**.py', 'requirements.txt', '.github/workflows/sync.yml']
 permissions:
   contents: read
-  id-token: write
-concurrency:
-  group: 8apdf-edusecure-single-worker
-  cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   validate:
     name: Quality & Safety Checks
@@ -26,6 +22,8 @@ jobs:
     steps:
       - name: Load automation code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Prepare Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -65,6 +63,12 @@ jobs:
         run: python evaluate_metadata.py || echo '::warning::Some live editorial holdouts need review; synchronization retains its safe fallback'
   sync:
     needs: validate
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: 8apdf-edusecure-single-worker
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     name: Live Library Worker
     # Private repo only. Schedule remains the independent successor/watchdog.
     if: ${{ github.event.repository.private && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || vars.SYNC_ENABLE_PUBLISH == '1') }}
@@ -96,6 +100,8 @@ jobs:
     steps:
       - name: Load automation code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Prepare Python 3.12
         uses: actions/setup-python@v5
         with:

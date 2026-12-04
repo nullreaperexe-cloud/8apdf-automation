@@ -4,6 +4,7 @@ from config import ROOT,MODE
 from reports import Report,COUNTS,now
 from state_store import atomic_write
 STOP=False
+PUBLIC_SAFE=os.getenv('PUBLIC_SAFE_LOGS')=='1'
 
 def stop(*args):
     global STOP;STOP=True
@@ -20,8 +21,21 @@ def main():
         if p.exists():p.unlink()
         if MODE=='normal' and total['cycles']%24==0:env['SYNC_MODE']='full'
         try:
-            child=subprocess.Popen([sys.executable,'runner.py'],env=env,start_new_session=True)
-            try:rc=child.wait(timeout=max(1,min(timeout,deadline-time.monotonic())))
+            child=subprocess.Popen([sys.executable,'runner.py'],env=env,start_new_session=True,stdout=subprocess.DEVNULL if PUBLIC_SAFE else None,stderr=subprocess.DEVNULL if PUBLIC_SAFE else None)
+            try:
+                limit=time.monotonic()+max(1,min(timeout,deadline-time.monotonic()))
+                if PUBLIC_SAFE:
+                    from public_report import safe_report
+                    while child.poll() is None:
+                        remaining=limit-time.monotonic()
+                        if remaining<=0:raise subprocess.TimeoutExpired('runner',timeout)
+                        try:child.wait(timeout=min(60,remaining))
+                        except subprocess.TimeoutExpired:
+                            try:current=safe_report(json.loads(p.read_text()))
+                            except (OSError,ValueError):current=safe_report({})
+                            print(f"Progress | opened {current['source_messages_opened']} | PDFs {current['pdf_uploaded']} | announcements {current['announcements_created']} | Drive {current['drive_backed_up']} | failures {current['source_messages_failed']}",flush=True)
+                    rc=child.returncode
+                else:rc=child.wait(timeout=max(1,limit-time.monotonic()))
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid,signal.SIGTERM)
                 try:child.wait(timeout=10)
@@ -29,7 +43,8 @@ def main():
                 rc=124
             successful+=rc==0
         except Exception:rc=1
-        row=json.loads(p.read_text()) if p.exists() else {}
+        try:row=json.loads(p.read_text()) if p.exists() else {}
+        except (OSError,ValueError):row={}
         total['cycles']+=1
         for k in COUNTS:
             if k not in ('cycles','remaining_retry_items'):total[k]+=row.get(k,0)
