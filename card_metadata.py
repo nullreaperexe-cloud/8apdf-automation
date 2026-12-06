@@ -22,7 +22,7 @@ def clean(text):
         line=norm(line)
         if not line or re.fullmatch(r'(?:circular|school diary|announcement|attachment|download|view|pay now|class test|more|dashboard|home work\s*:|class work\s*:|regards[!.:,]*|thanks[!.:,]*|(?:science|maths?|english|computer|hindi|punjabi) teacher|[.\-]+)',line,re.I) or re.fullmatch(DATE,line,re.I):continue
         line=re.sub(r'^(?:(?:good (?:morning|afternoon|evening)|dear (?:students|parents|all)|kindly be informed(?: that)?)[!,.:;\s]*)+','',line,flags=re.I)
-        line=re.sub(r'(?:\s|[.!])+(?:thanks(?: and)? |warm )?regards[!.,:\s]*(?:[A-Za-z ]+ teacher)?[!.,:\s]*
+        line=re.sub(r'(?:\s|[.!])+(?:thanks(?: and)? |warm )?regards[!.,:\s]*(?:[A-Za-z ]+ teacher)?[!.,:\s]*$','',line,flags=re.I)
         line=re.sub(r'\b(?:PFA|please find attached)\s+','Attached ',line,flags=re.I)
         if line and line not in out:out.append(line)
     return norm(' '.join(out))
