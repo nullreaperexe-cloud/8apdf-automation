@@ -43,8 +43,8 @@ class Core(unittest.TestCase):
         response.__exit__=Mock(return_value=False)
         response.json.return_value={'choices':[{'message':{'content':'{"title":"Science homework","description":"Complete the science homework.","subject":"Science"}'}}]}
         with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(ann.requests,'post',return_value=response) as post:
-            self.assertEqual(ann.ai_title('Science homework for all students')[0:2],('Science homework','complete'))
-            self.assertIn('/ai/v1/chat/completions',post.call_args.args[0])
+            self.assertEqual(ann.ai_title('Science homework for all students')[0:2],('Science Homework','complete'))
+            self.assertIn('/ai/run/',post.call_args.args[0])
             response.json.return_value={'choices':[{'message':{'content':'{"title":"Invented exam","description":"Attend the invented exam."}'}}]}
             self.assertEqual(ann.ai_title('Science homework for all students')[1],'pending')
     def test_message_retry_not_abandoned(self):
@@ -145,6 +145,244 @@ class Core(unittest.TestCase):
         self.assertEqual(row['title'],'Science Tests')
         self.assertNotIn('Pay Now',row['description'])
         self.assertNotIn('Dec 04',row['description'])
+    def test_semantic_announcement_title_and_no_truncation(self):
+        import card_metadata as cm
+        source='Good evening, dear students. Kindly bring your test notebook tomorrow and unchecked notebooks, if any. You may also submit the library book tomorrow.\nRegards,\nEnglish teacher.'
+        row=cm.fallback(source)
+        self.assertIn('Notebook and Library Book Reminder',row['title'])
+        self.assertNotRegex(row['title'].lower(),r'dear|kindly|your|unchecked
+        import card_metadata as cm
+        response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
+        response.json.return_value={'choices':[{'message':{'content':'{"title":"Science Test Revision","description":"Review the science tests.","subject":"Science"}'}}]}
+        with patch.dict(os.environ,{'CLOUDFLARE_API_TOKEN':'dummy','CLOUDFLARE_ACCOUNT_ID':'a'*32}),patch.object(cm.requests,'post',return_value=response):
+            copy,status,_=cm.generate('Science tests for reference')
+            self.assertEqual(status,'complete');self.assertEqual(copy['title'],'Science Test Revision')
+    def test_cloudflare_wrapped_and_fenced_response(self):
+        import card_metadata as cm
+        obj={'title':'Science Revision','description':'Review the science test papers.'}
+        self.assertEqual(cm.parse_response({'result':{'response':obj}}),obj)
+        self.assertEqual(cm.parse_response({'choices':[{'message':{'content':'```json\n'+json.dumps(obj)+'\n```'}}]}),obj)
+        self.assertIsNone(cm.parse_response({'choices':[{'message':{'content':None}}]}))
+    def test_ai_pending_repair(self):
+        from sync import retry_ai
+        import card_metadata as cm
+        with tempfile.TemporaryDirectory() as t:
+            st=State(t);q=Queue(st);r=Report('normal');gateway=Mock()
+            gateway.rows={'announcement':[{'id':'x','ai_status':'pending','original_message':'Science tests for reference','raw':{}}]}
+            gateway.update_metadata.return_value=True
+            q.fail('ai-x','ai_metadata',RuntimeError(),{'record_id':'x'})
+            with patch.object(cm,'generate',return_value=({'title':'Science Revision','description':'Review the science tests.'},'complete','model')):
+                retry_ai('ai-x',st.data['retry_queue']['ai-x'],gateway,st,q,r)
+            self.assertNotIn('ai-x',st.data['retry_queue']);gateway.update_metadata.assert_called_once()
+            self.assertEqual(r.data['metadata_updated'],1)
+    def test_editor_examples_are_separate_from_input(self):
+        import card_metadata as cm,json
+        m=cm.examples_for('pdf',{'message':'Read Light chapter 16','detail':'','pdf_excerpt':''})
+        self.assertEqual(m[0]['role'],'system')
+        self.assertEqual(json.loads(m[-1]['content'])['message'],'Read Light chapter 16')
+        self.assertGreaterEqual(sum(x['role']=='assistant' for x in m),2)
+    def test_editor_rejects_false_attachment(self):
+        import card_metadata as cm
+        self.assertIsNone(cm.validate({'title':'Computer Study Materials','description':'Download the attached PDF.'},'Computer PDF will be shared after exams.'))
+    def test_editor_preserves_curated_cards(self):
+        import card_metadata as cm
+        old={'title':'Fractions in Disguise Practice Worksheet','description':'Complete the worksheet on Fractions in Disguise.'}
+        self.assertFalse(cm.should_replace(old,{'title':'Mathematics Chapter Revision','description':'Revise the mathematics chapter.'}))
+        self.assertTrue(cm.should_replace({'title':'Dec 04, 2026','description':'Dear students revise science.'},{'title':'Science Revision','description':'Revise science.'}))
+    def test_editor_rejects_phone_and_signatures(self):
+        import card_metadata as cm
+        self.assertIsNone(cm.validate({'title':'9876911222 Science Notes','description':'Review the science notes.'},'9876911222 Science notes'))
+        self.assertIsNone(cm.validate({'title':'Science Notes','description':'Dear students review science notes.'},'Dear students review science notes.'))
+    def test_editor_translated_source(self):
+        import card_metadata as cm
+        self.assertIsNotNone(cm.validate({'title':'Hindi Poem Reading','description':'The poem was read in class.'},'Class Work: कविता का पठन किया गया।'))
+    def test_drive_backup_after_confirmed_write(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1','GDRIVE_BACKUP_ENABLED':'1'}):
+            st=State(t);r=Report('normal');gw=Mock();gw.find.return_value=None;events=[]
+            gw.publish.side_effect=lambda *a:(events.append('publish') or 'inserted')
+            gw.find.side_effect=[None,{'id':'x','title':'Saved','description':'Saved description.'}]
+            with patch.object(db,'confirmed',side_effect=lambda *a,**k:events.append('drive')):
+                self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r),'inserted')
+                self.assertEqual(events,['publish','drive'])
+    def test_drive_failure_independent_and_retryable(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'GDRIVE_BACKUP_ENABLED':'1','SYNC_ENABLE_PUBLISH':'1'}):
+            st=State(t);r=Report('normal');gw=Mock();gw.find.side_effect=[None,{'id':'x','title':'Saved','description':'Saved description.'}];gw.publish.return_value='inserted'
+            with patch.object(db,'save_record',side_effect=db.BackupError('drive_offline')):
+                self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r),'inserted')
+            self.assertEqual(r.data['announcements_created'],1);self.assertEqual(r.data['drive_backup_failed'],1)
+            self.assertTrue(any(x['kind']=='drive_backup' for x in st.data['retry_queue'].values()))
+    def test_drive_append_only_record(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.object(db,'client') as client:
+            st=State(t);row={'id':'x','title':'Science Notes','description':'Review the science notes.','raw':{'secret':'never archive'}}
+            client.return_value.folder.return_value='folder'
+            files=[];client.return_value.index.return_value=files
+            def put(parent,name,data,mime):
+                files.append({'name':name,'id':'file','md5Checksum':db.md5(data)});return 'file'
+            client.return_value.put.side_effect=put
+            self.assertTrue(db.save_record('announcement',row,st))
+            self.assertFalse(db.save_record('announcement',row,st))
+            args=client.return_value.put.call_args.args
+            self.assertNotIn(b'secret',args[2])
+            client.return_value.put.assert_called_once()
+    def test_drive_audit_never_writes(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'GDRIVE_BACKUP_ENABLED':'1','SYNC_ENABLE_PUBLISH':'1'}),patch.object(db,'confirmed') as backup:
+            st=State(t);r=Report('audit');gw=Mock();gw.find.return_value=None
+            self.assertEqual(confirm(gw,'announcement',{'id':'x'},'audit',st,r),'missing')
+            backup.assert_not_called()
+    def test_subject_classification_and_aliases(self):
+        from subject_classifier import classify,validate_subject
+        self.assertEqual(classify('Computer Science: Data Science and Python'), 'Computer')
+        self.assertEqual(classify('COMPUTER SCIENCE: DATA SCIENCE'), 'Computer')
+        self.assertEqual(classify('Social Science: Judiciary'), 'Social Science')
+        self.assertEqual(classify('Economics: Population Dynamics'), 'Social Science')
+        self.assertEqual(classify('Political Science: Judiciary'), 'Social Science')
+        self.assertEqual(classify('ਪਾਠ ਮਾਂ ਦੇ ਪ੍ਰਸ਼ਨ ਉੱਤਰ'), 'Punjabi')
+        self.assertEqual(classify('पाठ मत बांधो'), 'Hindi')
+        self.assertEqual(classify('French: Les adjectifs'), 'French')
+        self.assertEqual(classify('No Bag Day competition',kind='pdf'), 'Circular')
+        self.assertEqual(classify('Mock test schedule: Science, English, Maths'), 'General')
+        self.assertIsNone(validate_subject('Science','Computer Science: Python'))
+        self.assertEqual(validate_subject('Economics','Economics: Population Dynamics'),'Social Science')
+        self.assertIsNone(validate_subject('Random Label','Read chapter 1'))
+    def test_public_state_encrypted_and_authenticated(self):
+        from sealed_state import seal,restore
+        from cryptography.fernet import Fernet,InvalidToken
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)/'source';target=Path(t)/'state.enc';dest=Path(t)/'restored'
+            st=State(root);st.set('retry_queue','x',{'locator':'sensitive source example'})
+            box=Fernet(Fernet.generate_key())
+            self.assertTrue(seal(root,target,box))
+            self.assertNotIn(b'sensitive source example',target.read_bytes())
+            self.assertTrue(restore(dest,target,box))
+            self.assertEqual(State(dest).data['retry_queue'],st.data['retry_queue'])
+            with self.assertRaises(InvalidToken):restore(dest,target,Fernet(Fernet.generate_key()))
+    def test_public_report_excludes_source_and_errors(self):
+        from public_report import safe_report
+        row=safe_report({'pdf_uploaded':2,'failures':[{'identity':'secret','reason':'private'}],'warnings':['private'],'missing_items':[{'url':'private'}]})
+        self.assertEqual(row['pdf_uploaded'],2)
+        self.assertEqual(row['failure_count'],1)
+        self.assertNotIn('secret',json.dumps(row))
+        self.assertNotIn('"private"',json.dumps(row))
+    def test_drive_oauth_prefers_complete_packed_credentials(self):
+        import drive_backup as db
+        packed={'client_id':'packed-id','client_secret':'packed-secret','refresh_token':'packed-token'}
+        with patch.dict(os.environ,{'GDRIVE_BACKUP_OAUTH_JSON':json.dumps(packed),'GDRIVE_BACKUP_CLIENT_ID':'other-id','GDRIVE_BACKUP_CLIENT_SECRET':'other-secret','GDRIVE_BACKUP_REFRESH_TOKEN':'other-token'},clear=True):
+            sets=db.credential_sets()
+            self.assertEqual(sets[0],('packed',packed))
+            self.assertEqual(sets[1][1]['client_id'],'other-id')
+            self.assertEqual(sets[1][1]['refresh_token'],'other-token')
+    def test_drive_oauth_nested_client_token(self):
+        import drive_backup as db
+        with patch.dict(os.environ,{'GDRIVE_BACKUP_OAUTH_JSON':json.dumps({'installed':{'client_id':'id','client_secret':'secret'}}),'GDRIVE_BACKUP_REFRESH_TOKEN':'token'},clear=True):
+            self.assertEqual(db.credential_sets()[0][1],{'client_id':'id','client_secret':'secret','refresh_token':'token'})
+    def test_drive_oauth_fallback_and_safe_error(self):
+        import drive_backup as db
+        failed=Mock();failed.__enter__=Mock(return_value=failed);failed.__exit__=Mock(return_value=False)
+        failed.ok=False;failed.status_code=400;failed.json.return_value={'error':'invalid_grant','error_description':'never log this'}
+        success=Mock();success.__enter__=Mock(return_value=success);success.__exit__=Mock(return_value=False)
+        success.ok=True;success.json.return_value={'access_token':'test-token'}
+        with patch.object(db.requests,'post',side_effect=[failed,success]) as post:
+            self.assertEqual(db.refresh_access([('packed',{}),('separate',{})])['access_token'],'test-token')
+            self.assertEqual(post.call_count,2)
+        with patch.object(db.requests,'post',return_value=failed):
+            with self.assertRaisesRegex(db.BackupError,'^drive_oauth_invalid_grant$'):db.refresh_access([('packed',{})])
+    def test_drive_oauth_does_not_mix_mismatched_clients(self):
+        import drive_backup as db
+        with patch.dict(os.environ,{'GDRIVE_BACKUP_OAUTH_JSON':json.dumps({'web':{'client_id':'id','client_secret':'secret'}}),'GDRIVE_BACKUP_CLIENT_ID':'other','GDRIVE_BACKUP_REFRESH_TOKEN':'token'},clear=True):
+            with self.assertRaisesRegex(db.BackupError,'drive_oauth_credentials_incomplete'):db.credential_sets()
+    def test_dashboard_is_only_allowed_section(self):
+        import browser
+        self.assertEqual(browser.SECTIONS,('Dashboard',))
+        driver=Mock()
+        for section in ('Circular','Announcement','School Diary','Homework','Classwork'):
+            self.assertFalse(browser.section(driver,section))
+        driver.get.assert_not_called()
+        from config import START_URL
+        driver.current_url=START_URL
+        with patch.object(browser.time,'sleep'):
+            self.assertTrue(browser.section(driver,'Dashboard'))
+        driver.get.assert_called_once_with(START_URL)
+    def test_archive_retry_cannot_open_or_publish(self):
+        from reports import retry_in_scope
+        with tempfile.TemporaryDirectory() as t:
+            st=State(t);r=Report('normal');q=Queue(st);gw=Mock();driver=Mock()
+            card={'key':'archive','section':'Circular','offset':0,'card':'#x'}
+            q.fail('archive','message',RuntimeError(),card)
+            q.fail('dashboard','message',RuntimeError(),{'section':'Dashboard'})
+            process(driver,card,gw,st,q,r,'normal',in_section=True)
+            driver.assert_not_called();gw.assert_not_called()
+            self.assertFalse(retry_in_scope(st.data['retry_queue']['archive']))
+            self.assertTrue(retry_in_scope(st.data['retry_queue']['dashboard']))
+            r.save(st)
+            self.assertEqual(r.data['remaining_retry_items'],1)
+            self.assertEqual(r.data['out_of_scope_messages'],1)
+            self.assertIn('archive',st.data['retry_queue'])
+    def test_drive_deleted_announcement_is_restored_without_ai(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.object(db,'client') as client,patch('card_metadata.generate') as ai:
+            st=State(t);row={'id':'x','title':'Existing title','description':'Existing description.','subject':'Hindi'}
+            files=[];d=client.return_value;d.folder.return_value='ann';d.index.return_value=files
+            def put(parent,name,data,mime):
+                files.append({'name':name,'id':'file','md5Checksum':db.md5(data)});return 'file'
+            d.put.side_effect=put
+            self.assertTrue(db.save_record('announcement',row,st))
+            self.assertFalse(db.save_record('announcement',row,st))
+            files.clear()
+            self.assertTrue(db.save_record('announcement',row,st))
+            self.assertEqual(json.loads(d.put.call_args.args[2]),row);ai.assert_not_called()
+    def test_drive_pdf_remote_manifest_and_missing_binary(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.object(db,'client') as client,patch.object(db,'pdf_text',return_value='Science notes'),patch.object(db,'source_pdf',return_value=b'%PDF-1.7 fake') as download:
+            st=State(t);row={'id':'p','title':'Saved science','description':'Saved description.','subject':'Science','pdf_url':'https://edusecure.org/a.pdf'}
+            folders={'PDFs':[],'Material metadata':[]};contents={};d=client.return_value
+            d.folder.side_effect=lambda n:n;d.index.side_effect=lambda n:folders[n]
+            def put(parent,name,data,mime):
+                ident=str(len(contents)+1);contents[ident]=data
+                folders[parent].append({'name':name,'id':ident,'md5Checksum':db.md5(data)});return ident
+            d.put.side_effect=put;d.read_manifest.side_effect=lambda ident:json.loads(contents[ident])
+            self.assertTrue(db.save_record('pdf',row,st))
+            self.assertFalse(db.save_record('pdf',row,st))
+            download.assert_called_once()
+            folders['PDFs'].clear()
+            self.assertTrue(db.save_record('pdf',row,st));self.assertEqual(download.call_count,2)
+            self.assertFalse(db.save_record('pdf',row,st))
+    def test_existing_website_duplicate_never_repairs_ai(self):
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'SYNC_ENABLE_PUBLISH':'1','GDRIVE_BACKUP_ENABLED':'1'}),patch('drive_backup.confirmed') as backup:
+            st=State(t);r=Report('normal');gw=Mock();saved={'id':'x','title':'Original title','description':'Original description.','subject':'English'}
+            gw.find.return_value=saved;repair=Mock();enhance=Mock()
+            self.assertEqual(confirm(gw,'announcement',{'id':'x'},'normal',st,r,enhance=enhance,repair=repair),'duplicate')
+            repair.assert_not_called();enhance.assert_not_called();gw.publish.assert_not_called()
+            self.assertIs(backup.call_args.args[1],saved)
+    def test_drive_reconcile_uses_saved_inventory_only(self):
+        import drive_backup as db
+        with tempfile.TemporaryDirectory() as t,patch.dict(os.environ,{'GDRIVE_BACKUP_ENABLED':'1'}),patch.object(db,'client'),patch.object(db,'confirmed') as backup,patch('card_metadata.generate') as ai:
+            st=State(t);r=Report('normal');q=Queue(st);gw=Mock()
+            gw.rows={'pdf':[{'id':'p','title':'Saved PDF','description':'Saved PDF description.'}],'announcement':[{'id':'a','title':'Saved notice','description':'Saved notice description.'}]}
+            db.reconcile(gw,st,q,r,Mock())
+            self.assertEqual(backup.call_count,2);ai.assert_not_called();gw.publish.assert_not_called()
+    def test_public_detailed_log_allowlist(self):
+        from safe_logs import safe_line,forward
+        from io import BytesIO
+        good=['    [OK] PDF | uploaded | Supabase confirmed','  Scan  55% | 4 new cards | 12 found','    [SKIP] DRIVE | PDF already present','    [RETRY] DRIVE | drive_oauth_invalid_grant','    [RETRY] message | http_403 | retained for recovery']
+        for line in good:self.assertEqual(safe_line(line),line)
+        for line in ['https://private.example/secret','[OK] DRIVE | secret backed up','    [OK] PDF | uploaded | Supabase confirmed https://private.example','::add-mask::secret','\\x1b[31msecret']:
+            self.assertIsNone(safe_line(line))
+        self.assertEqual(safe_line('    [RETRY] DRIVE | sensitive student text'),'    [RETRY] DRIVE | operation_failed')
+        out=[];forward(BytesIO(b'x'*800+b'\n'+good[0].encode()+b'\n'),out.append)
+        self.assertEqual(out,[good[0]])
+    def test_report(self):
+        with tempfile.TemporaryDirectory() as t:
+            st=State(t);r=Report('full');r.inc('pdf_uploaded');r.save(st,True);self.assertEqual(json.loads((Path(t)/'sync_report.json').read_text())['pdf_uploaded'],1)
+
+if __name__=='__main__':unittest.main()
+)
+        self.assertIsNone(cm.validate({'title':'Bring your test notebook tomorrow and unchecked','description':'Bring your test notebook tomorrow.'},source))
+        self.assertIsNone(cm.validate({'title':'Dear students. bring your test notebook','description':'Bring your test notebook tomorrow.'},source))
+        self.assertTrue(cm.should_replace({'title':'dear students. bring your test notebook tomorrow and unchecked','description':'Bring your notebook tomorrow.'},row))
     def test_metadata_ai_json(self):
         import card_metadata as cm
         response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
