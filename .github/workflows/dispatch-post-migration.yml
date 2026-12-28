@@ -1,0 +1,17 @@
+name: Verify incremental backup after PDF migration
+on:
+  push:
+    branches: [verify-post-migration-2026-12-28]
+    paths: ['.github/workflows/dispatch-post-migration.yml']
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Dispatch approved read-only dry run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run sync.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=drive-dry-run
