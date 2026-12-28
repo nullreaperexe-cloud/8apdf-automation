@@ -1,0 +1,59 @@
+name: One-time encrypted PDF privacy review
+on:
+  push:
+    branches: ['review-encrypted-pdfs-2026-12-28']
+    paths: ['.github/workflows/encrypted-pdf-review.yml']
+permissions:
+  contents: read
+jobs:
+  review-transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download exactly two existing public objects and encrypt before artifact upload
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          mkdir -p "$RUNNER_TEMP/review" "$RUNNER_TEMP/encrypted"
+          cat > "$RUNNER_TEMP/review/cert.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIENzCCAp+gAwIBAgIUAJ7i+dkHkwN+60fWP9f6KtmvEaIwDQYJKoZIhvcNAQEL
+          BQAwKzEpMCcGA1UEAwwgOGFQREYgdGVtcG9yYXJ5IHJldmlldyByZWNpcGllbnQw
+          HhcNMjYxMjI4MTcxMzQ3WhcNMjYxMjMxMTcxMzQ3WjArMSkwJwYDVQQDDCA4YVBE
+          RiB0ZW1wb3JhcnkgcmV2aWV3IHJlY2lwaWVudDCCAaIwDQYJKoZIhvcNAQEBBQAD
+          ggGPADCCAYoCggGBAMci1WyhuguZEp/0JPqh4wjB2220z1LXgC7RxQ9bxddVS79M
+          NvWUgfdiFP2aXilnxXuFpNFhUvPHAJZgNfqZsMw1rY72VDqA6Lof3cl0FS+DMU6r
+          VRAs2u46i1DqQxD5VvXM+lN1I6qO86XTeZYhR5OcW1tAwaeJSEx5xsuQOxNnD/m7
+          DCKMlRJpR9rd4a8WdeZglUasBWy/hU7NzPjQcY4Pk1NWgANjO4id2/YLcl7qzabr
+          k66M85kUc/TilHBEQD2dOZATBfpAnb6J7JsSd9+iF/iuga7G5RQsoi2deAIepoBY
+          +CvZi58hNvHosc5THkPQ5bJl337lR+Vf7P6a5VEoq60Mrfcy1INBJZceiWzkNGzY
+          f9dGiMBwu+X7TgwRjUfj1jktIYW5kQ1cP4a+G2eaVLrNeosDiFxshq1suqIN0Mi5
+          0cmzmkUPyl1bQ0AJIh9uQi0ulhGp+4fLqdmMv7NAdBInvuexHFzDo7qPF4YfXNOj
+          BWRsIWMqqDaaclAHWwIDAQABo1MwUTAdBgNVHQ4EFgQU+qJ1F+vo3pGSeAGqCdHk
+          fVYQ+dQwHwYDVR0jBBgwFoAU+qJ1F+vo3pGSeAGqCdHkfVYQ+dQwDwYDVR0TAQH/
+          BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAt/5z106AyCREnCrMIODWc3G6LKUG
+          pLFaDIH2dxwiMdAVbMFYd7kFuMJxlQiH93ON6gN/N6KbZuOt6Fgu9ChGFFfhuPHA
+          fzSVOdAqkA5VZ0WDyjA/lNZWYw6D7uHipNMYj9rvTfEkJt+TnxvgUNR/bXj+80P1
+          R4x/FbHmbLzX7OKFxJ2avqNzOJcsdKSULGh2+l8K0Sx93ByxrAlRw3osb3K9REcy
+          4/PWgr0i+ydPb1krhBd+00xqjTS9V8e0y5IDSsSePalbY9f0lXVZA4MzVeDODhGv
+          TZ/z21iGkx98nzGwZSlBIMAePVO5HmN+u47RofSoZl0+qOsWj2VuytVpE+ltVvGh
+          cdqFeXA7dYsZMCqsiw1fA+7zJhpB3p/y2+e7k3Uf+iOXUcaoH0Drnk4BzZKSQTAk
+          mz/mVPdMuRhhwby1kj5qp9F/L2jTfofE+700jnsM20eqs5/mtZGYFA+yeiLHTnvH
+          NMeta8imPFA5TM9u9TgqXq1Jbn1weXHjS+tm
+          -----END CERTIFICATE-----
+          CERT
+          base='https://xudhjwojgxblbsebkzso.supabase.co/storage/v1/object/public/study-pdfs/d2821525-d8d5-4448-bc5e-55a9ad7f0f64'
+          curl --fail --silent --show-error --max-time 90 --max-filesize 5808707 "$base/17896330-30fb-4ff1-a205-cd1f4a806b6b.pdf" -o "$RUNNER_TEMP/review/maths.pdf"
+          curl --fail --silent --show-error --max-time 90 --max-filesize 3158713 "$base/afe49c4e-fa54-4b83-be70-9aa54f8250bb.pdf" -o "$RUNNER_TEMP/review/hindi.pdf"
+          cd "$RUNNER_TEMP/review"
+          printf '%s\n' '8cf2336df592f8fa84b3c8fef1dec1b40b516d1d40e372b07ea356f2c3a379f2  maths.pdf' 'f2f864dc22b0e0060e09e7df2c7767c9f590e2bb15080662d5a93206f2a8ee28  hindi.pdf' | sha256sum -c -
+          for name in maths hindi; do
+            openssl cms -encrypt -binary -aes256 -in "$name.pdf" -outform DER -out "$RUNNER_TEMP/encrypted/$name.encrypted" cert.pem
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-review-only
+          path: ${{ runner.temp }}/encrypted/*.encrypted
+          retention-days: 1
+          if-no-files-found: error
