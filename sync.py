@@ -231,6 +231,9 @@ def cycle(state,report,mode):
             atomic_write(ROOT/'sync_report.json',report.data)
     try:
         browser.login(driver);log('     Login confirmed');checkpoint()
+        if mode=='drive-dry-run':
+            with browser.session(driver) as session:drive_backup.reconcile(gateway,state,queue,report,session,budget_seconds=300)
+            return
         if mode!='audit' and publishing(mode):
             log('[03] Checking website records against Google Drive (no AI)')
             with browser.session(driver) as session:drive_backup.reconcile(gateway,state,queue,report,session)
@@ -298,14 +301,16 @@ def cycle(state,report,mode):
 
 def main(mode=MODE):
     if mode not in MODES:raise ValueError('Invalid SYNC_MODE')
-    if mode!='audit' and not publishing(mode):raise RuntimeError('Live mode requires SYNC_ENABLE_PUBLISH=1; use audit for read-only')
+    if mode not in ('audit','drive-dry-run') and not publishing(mode):raise RuntimeError('Live mode requires SYNC_ENABLE_PUBLISH=1; use audit for read-only')
     if publishing(mode) and not os.getenv('EDUSECURE_PRIVATE_STUDENT_NAMES','').strip():raise RuntimeError('Configure private student names before enabling publication')
     with lock():
         # Audit never mutates production retry state or marks messages published.
         state=State(ROOT/'audit' if not publishing(mode) else ROOT);report=Report(mode)
+        drive_backup.begin_cycle(mode=='drive-dry-run')
         try:cycle(state,report,mode)
         except Exception as e:report.error('cycle',e)
         finally:
+            drive_backup.summary(report)
             report.save(state,True)
             if state.root!=ROOT:
                 from state_store import atomic_write;atomic_write(ROOT/'sync_report.json',report.data)

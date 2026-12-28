@@ -1,0 +1,33 @@
+name: 8aPDF Egress Safety — isolated verification
+on:
+  push:
+    branches: [safe-egress-2026-12-28]
+permissions:
+  contents: read
+jobs:
+  safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m py_compile *.py
+      - run: python -m unittest discover -v
+  verify-pdf-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: One-time exact source audit; no publishing
+        run: python verify_static_pdf_sources.py

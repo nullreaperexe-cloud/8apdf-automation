@@ -2,8 +2,21 @@
 import os,json,re,uuid,time,hashlib,requests
 from metadata import private,sha
 from pdf_pipeline import download,validate_pdf,pdf_text
-from config import allowed_url,SUPABASE_HOST
-from urllib.parse import urlsplit
+from config import allowed_url,SUPABASE_HOST,MAX_BYTES
+from urllib.parse import urlsplit,urljoin
+from backup_budget import Budget,GuardError
+_BUDGET=Budget()
+_DRY_RUN=False
+_VERSION_UNKNOWN=0
+
+def begin_cycle(dry=False):
+    global _BUDGET,_DRY_RUN,_VERSION_UNKNOWN
+    _BUDGET=Budget();_DRY_RUN=dry;_VERSION_UNKNOWN=0
+    if _CACHE is not None:_CACHE.indexes.clear()
+
+def summary(report):
+    report.data.update(drive_pdf_downloaded=_BUDGET.files,drive_pdf_download_bytes=_BUDGET.received,drive_pdf_planned=_BUDGET.planned_files,drive_pdf_planned_bytes=_BUDGET.planned_bytes,drive_guard_stops=_BUDGET.stops,drive_version_unverified=_VERSION_UNKNOWN)
+    print("[DRIVE] PDF bytes downloaded: %d | downloads %d | planned %d | planned bytes %d | guard stops %d | unknown version %d"%(_BUDGET.received,_BUDGET.files,_BUDGET.planned_files,_BUDGET.planned_bytes,_BUDGET.stops,_VERSION_UNKNOWN),flush=True)
 
 API='https://www.googleapis.com/drive/v3/files'
 UPLOAD='https://www.googleapis.com/upload/drive/v3/files'
@@ -129,11 +142,13 @@ class Drive:
         for row in self.lookup(self.root,name):
             if row.get('mimeType')=='application/vnd.google-apps.folder':
                 self.folders[name]=row['id'];return row['id']
+        if _DRY_RUN:raise BackupError('drive_dry_run_folder_missing')
         row=self.request('POST',API,params={'fields':'id','supportsAllDrives':'true'},json={'name':name,'mimeType':'application/vnd.google-apps.folder','parents':[self.root]})
         if not row.get('id'):raise BackupError('drive_folder_not_confirmed')
         self.folders[name]=row['id'];return row['id']
     def put(self,parent,name,data,mime):
         # Immutable content-addressed files. A prior interrupted upload is checked before retry.
+        if _DRY_RUN:raise BackupError('drive_dry_run_write_blocked')
         md5=hashlib.md5(data).hexdigest()
         def existing():
             return next((r for r in self.lookup(parent,name) if r.get('md5Checksum')==md5 and r.get('id')),None)
@@ -173,107 +188,167 @@ def public_pdf_url(url):
     try:
         p=urlsplit(url)
         return p.scheme=='https' and not p.username and not p.password and p.port in (None,443) and (
-            (p.hostname==SUPABASE_HOST and p.path.startswith('/storage/v1/object/public/')) or
+            (p.hostname in ('www.8apdf.me','8apdf.me') and p.path.startswith('/assets/study-pdfs/') and not p.query and not p.fragment) or
             p.hostname in ('www.image2url.com','image2url.com'))
     except ValueError:return False
 
-def source_pdf(record,session):
+def known_checksum(record):
+    value=record.get('file_checksum') or record.get('checksum') or record.get('sha256')
+    return value.lower() if isinstance(value,str) and re.fullmatch(r'[0-9a-fA-F]{64}',value) else None
+
+def source_version(record,session):
+    """Only bounded HEAD, never fetch from Supabase Storage for backup."""
     url=record['pdf_url']
+    try:
+        if urlsplit(url).hostname==SUPABASE_HOST:return None
+    except ValueError:return None
+    policy=allowed_url if allowed_url(url) else public_pdf_url
+    if not policy(url):return None
+    if policy is allowed_url and session is None:return None
+    public=None
+    try:
+        if policy is public_pdf_url:
+            public=requests.Session();public.trust_env=False;session=public
+        for _ in range(8):
+            if not policy(url):return None
+            with session.head(url,timeout=(5,10),allow_redirects=False,headers={'Accept-Encoding':'identity'}) as r:
+                if r.is_redirect:
+                    url=urljoin(url,r.headers['Location']);continue
+                if not r.ok:return None
+                size=int(r.headers.get('Content-Length','0') or 0)
+                if size<=0 or size>MAX_BYTES or r.headers.get('Content-Encoding','identity').lower()!='identity':return None
+                etag=r.headers.get('ETag','').strip()
+                version=sha(encoded({'etag':etag,'size':size})) if etag and not etag.startswith('W/') else None
+                return {'size':size,'version':version,'etag':etag.strip('"') if version else None}
+    except (requests.RequestException,ValueError,KeyError):return None
+    finally:
+        if public is not None:public.close()
+    return None
+
+def source_pdf(record,session,drive,version):
+    url=record['pdf_url']
+    if urlsplit(url).hostname==SUPABASE_HOST:
+        raise BackupError('drive_supabase_pdf_download_blocked')
+    if not version:raise BackupError('drive_pdf_size_unknown_or_too_large')
+    _BUDGET.reserve(drive,version['size'],pdf_source_fingerprint(record),dry=_DRY_RUN)
+    if _DRY_RUN:raise BackupError('drive_dry_run_planned')
+    kwargs={'limit':version['size'],'expected_size':version['size'],'on_chunk':_BUDGET.read}
     if allowed_url(url):
         if session is None:raise BackupError('drive_pdf_session_required')
-        return download(session,url)[1]
-    if public_pdf_url(url):
+        data=download(session,url,**kwargs)[1]
+    elif public_pdf_url(url):
         # Never attach school cookies to external public file hosts.
         with requests.Session() as public:
             public.trust_env=False
-            return download(public,url,policy=public_pdf_url)[1]
-    raise BackupError('drive_pdf_host_not_approved')
+            data=download(public,url,policy=public_pdf_url,**kwargs)[1]
+    else:raise BackupError('drive_pdf_host_not_approved')
+    _BUDGET.files+=1
+    return data
 
 def md5(data):return hashlib.md5(data).hexdigest()
 def find_file(rows,name,checksum=None):
     return next((r for r in rows if r.get('name')==name and r.get('id') and r.get('md5Checksum') and (checksum is None or r['md5Checksum']==checksum)),None)
 
-PRIVACY_REVIEW_COOLDOWN=7*24*60*60
-
 def pdf_source_fingerprint(record):
-    return sha(encoded({'url':record.get('pdf_url'),'checksum':record.get('file_checksum') or record.get('checksum') or record.get('sha256')}))
+    return sha(encoded({'url':record.get('pdf_url'),'checksum':known_checksum(record)}))
 
 def privacy_review_marker(record):
-    # Durable, content-addressed negative cache across ephemeral CI runners.
-    # Never store PDF text, URLs, names or student details in the marker.
-    fingerprint=pdf_source_fingerprint(record)
-    window=int(time.time()//PRIVACY_REVIEW_COOLDOWN)
-    payload=encoded({'reason':'drive_pdf_requires_privacy_review','fingerprint':fingerprint,'window':window})
-    return 'privacy-review-v1-'+fingerprint+'-'+str(window)+'.json',payload
+    # Permanent per-record hold, no automatic expiration or private text.
+    fingerprint=sha(str(record['id']))
+    payload=encoded({'reason':'drive_pdf_requires_privacy_review','record_hash':fingerprint})
+    return 'privacy-review-v2-'+fingerprint+'.json',payload
+
+def review_pending(index,record):
+    name,payload=privacy_review_marker(record)
+    if find_file(index,name,md5(payload)):return True
+    # Existing 7-day v1 markers remain manual holds, even after the old window.
+    old=sha(encoded({'url':record.get('pdf_url'),'checksum':record.get('file_checksum') or record.get('checksum') or record.get('sha256')}))
+    legacy='privacy-review-v1-'+old+'-'
+    return any(str(r.get('name','')).startswith(legacy) and r.get('id') and r.get('md5Checksum') for r in index)
 
 def save_record(kind,record,state,data=None,session=None):
-    """Return True only if a missing backup needed repair; always verify remote existence."""
+    """Verify remote binary first; never download an already verified version."""
+    global _VERSION_UNKNOWN
     row=safe_row(kind,record)
     marker='drive-v2:'+kind+':'+str(row['id'])
-    fingerprint=sha(encoded(row))
-    prefix=sha(str(row['id']))[:24]+'-'
+    fingerprint=sha(encoded(row));prefix=sha(str(row['id']))[:24]+'-'
     d=client()
     parent=d.folder('Announcements' if kind=='announcement' else 'Material metadata')
     index=d.index(parent)
     if kind=='announcement':
         payload=encoded(row);name=prefix+sha(payload)+'.json'
-        if find_file(index,name,md5(payload)):
-            return False
+        if find_file(index,name,md5(payload)):return False
+        if _DRY_RUN:raise BackupError('drive_dry_run_metadata_only')
         d.put(parent,name,payload,'application/json')
         return True
     pdf_folder=d.folder('PDFs');pdf_index=d.index(pdf_folder)
-    previous=state.data['sync_cursor'].get(marker)
-    if isinstance(previous,dict) and previous.get('fingerprint')==fingerprint:
-        manifest=find_file(index,previous.get('manifest'),previous.get('manifest_md5'))
-        binary=find_file(pdf_index,previous.get('pdf_name'),previous.get('pdf_md5'))
-        if manifest and binary and binary['id']==previous.get('pdf_id'):
-            return False
-    # Recover pre-existing v1 manifests or backups from a different worker/cache.
-    # The manifest must represent exactly the metadata currently saved on the website.
+    if state.data['sync_cursor'].get('drive-privacy-hold:'+sha(str(row['id']))) or review_pending(index,record):raise BackupError('drive_pdf_requires_privacy_review')
+    checksum=known_checksum(record)
+    # Compare source version without bytes. HEAD is never sent to Supabase.
+    version=None if checksum else source_version(record,session)
     def remember(name,payload,binary):
-        state.set('sync_cursor',marker,{'fingerprint':fingerprint,'manifest':name,'manifest_md5':md5(payload),
-            'pdf_name':binary['name'],'pdf_md5':binary['md5Checksum'],'pdf_id':binary['id']})
-    for item in index:
-        name=str(item.get('name',''))
-        if not name.startswith(prefix) or not name.endswith('.json') or not item.get('id'):continue
-        try:
-            manifest=d.read_manifest(item['id'])
+        if not _DRY_RUN:state.set('sync_cursor',marker,{'fingerprint':fingerprint,'manifest':name,'manifest_md5':md5(payload),'pdf_name':binary['name'],'pdf_md5':binary['md5Checksum'],'pdf_id':binary['id']})
+    def write_manifest(binary,digest,source):
+        manifest={**row,'backup_pdf_id':binary['id'],'sha256':digest,'pdf_md5':binary['md5Checksum']}
+        if source:manifest['source_version']=source
+        payload=encoded(manifest);name=prefix+sha(payload)+'.json'
+        if not _DRY_RUN and not find_file(index,name,md5(payload)):d.put(parent,name,payload,'application/json')
+        remember(name,payload,binary)
+    # Strong checksum from authoritative inventory identifies the exact binary.
+    if checksum:
+        binary=find_file(pdf_index,checksum+'.pdf')
+        if binary:
+            write_manifest(binary,checksum,version);return False
+    # Current and historical manifests: metadata-only edits do not re-download.
+    previous=state.data['sync_cursor'].get(marker,{})
+    candidates=[x for x in index if str(x.get('name','')).startswith(prefix) and str(x.get('name','')).endswith('.json') and x.get('id')]
+    candidates.sort(key=lambda x:x.get('name')!=previous.get('manifest'))
+    for item in candidates:
+        name=item['name']
+        try:manifest=d.read_manifest(item['id'])
         except BackupError as exc:
             if exc.safe_code=='drive_http_404':continue
             raise
-        if not isinstance(manifest,dict):continue
-        if {k:v for k,v in manifest.items() if k not in ('backup_pdf_id','sha256','pdf_md5')}!=row:continue
-        payload=encoded(manifest)
-        if item.get('md5Checksum')!=md5(payload):continue
+        if not isinstance(manifest,dict) or item.get('md5Checksum')!=md5(encoded(manifest)):continue
         digest=manifest.get('sha256')
         if not isinstance(digest,str) or not re.fullmatch(r'[a-f0-9]{64}',digest):continue
+        if checksum and checksum!=digest:continue
+        if manifest.get('id')!=row['id'] or manifest.get('pdf_url')!=row.get('pdf_url'):continue
         binary=find_file(pdf_index,digest+'.pdf',manifest.get('pdf_md5'))
-        if binary and binary['id']==manifest.get('backup_pdf_id'):
-            remember(name,payload,binary);return False
-    # A deleted or absent binary/manifest is repaired using the original PDF, never AI.
-    review_name,review_payload=privacy_review_marker(record)
+        if not binary or binary['id']!=manifest.get('backup_pdf_id'):continue
+        if data is not None and validate_pdf(data)!=digest:continue
+        prior=manifest.get('source_version') or {}
+        if not checksum and data is None:
+            if version and prior.get('version') and version.get('version')!=prior.get('version'):continue
+            if version and prior.get('size') and version['size']!=prior['size']:continue
+            if version and binary.get('size') and version['size']!=int(binary['size']):continue
+            # Legacy manifests lack a verified source validator. Do not label
+            # an unverified version as current or fetch bytes merely to check.
+            if not version or (not prior.get('version') and version.get('etag')!=binary.get('md5Checksum')):
+                _VERSION_UNKNOWN+=1
+                write_manifest(binary,digest,prior or None);return False
+        write_manifest(binary,digest,version or prior or None);return False
     if data is None:
-        if find_file(index,review_name,md5(review_payload)):
-            raise BackupError('drive_pdf_requires_privacy_review')
-        data=source_pdf(row,session)
-    digest=validate_pdf(data);evidence=pdf_text(data)
+        if checksum:version=source_version(record,session)
+        data=source_pdf(record,session,d,version)
+    elif _DRY_RUN:raise BackupError('drive_dry_run_write_blocked')
+    digest=validate_pdf(data)
+    if checksum and digest!=checksum:raise BackupError('drive_pdf_checksum_changed')
+    evidence=pdf_text(data)
     if not evidence.strip() or private(evidence):
+        review_name,review_payload=privacy_review_marker(record)
+        state.set('sync_cursor','drive-privacy-hold:'+sha(str(row['id'])),True)
         try:
-            if not find_file(index,review_name,md5(review_payload)):
-                d.put(parent,review_name,review_payload,'application/json')
+            if not find_file(index,review_name,md5(review_payload)):d.put(parent,review_name,review_payload,'application/json')
         except (BackupError,requests.RequestException):
-            # Still retain local retry cooldown; never publish unreviewed bytes.
-            print('[DRIVE] Privacy cooldown marker not confirmed',flush=True)
+            print('[DRIVE] Privacy hold marker not confirmed',flush=True)
         raise BackupError('drive_pdf_requires_privacy_review')
     pdf_name=digest+'.pdf';pdf_checksum=md5(data)
     binary=find_file(pdf_index,pdf_name,pdf_checksum)
     if not binary:
         pdf_id=d.put(pdf_folder,pdf_name,data,'application/pdf')
         binary={'id':pdf_id,'name':pdf_name,'md5Checksum':pdf_checksum}
-    manifest={**row,'backup_pdf_id':binary['id'],'sha256':digest,'pdf_md5':pdf_checksum}
-    payload=encoded(manifest);name=prefix+sha(payload)+'.json'
-    if not find_file(index,name,md5(payload)):d.put(parent,name,payload,'application/json')
-    remember(name,payload,binary)
+    write_manifest(binary,digest,version)
     return True
 
 def reconcile(gateway,state,queue,report,session,budget_seconds=90):
@@ -298,7 +373,7 @@ def reconcile(gateway,state,queue,report,session,budget_seconds=90):
         else:
             confirmed(kind,row,state,queue,report,session=session)
         checked+=1
-        state.set('sync_cursor','drive_inventory_cursor',(pos+1)%len(rows))
+        if not _DRY_RUN:state.set('sync_cursor','drive_inventory_cursor',(pos+1)%len(rows))
     print(f'[DRIVE] Website inventory checked: {checked}/{len(rows)} | present {report.data["drive_already_present"]} | restored {report.data["drive_backed_up"]} | pending {report.data["drive_backup_failed"]}',flush=True)
 
 def confirmed(kind,record,state,queue,report,data=None,session=None,force=False):
@@ -310,7 +385,9 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
     source={'kind':kind,'record_id':ident}
     if kind=='pdf':source['source_fingerprint']=pdf_source_fingerprint(record)
     same_source=not pending or kind!='pdf' or pending.get('source',{}).get('source_fingerprint')==source['source_fingerprint']
-    if pending and same_source and data is None and not force and pending.get('next_attempt',0)>time.time():return
+    if not _DRY_RUN and pending and same_source and pending.get('error_message')=='drive_pdf_requires_privacy_review':
+        report.inc('drive_backup_failed');return
+    if not _DRY_RUN and pending and same_source and data is None and not force and pending.get('next_attempt',0)>time.time():return
     try:
         report.inc('drive_records_checked')
         if save_record(kind,record,state,data,session):
@@ -319,9 +396,10 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
         else:
             report.inc('drive_already_present')
             print('    [SKIP] DRIVE | '+kind.upper()+' already present',flush=True)
-        queue.clear(key)
+        if not _DRY_RUN:queue.clear(key)
     except Exception as exc:
-        queue.fail(key,'drive_backup',exc,source)
+        if getattr(exc,'safe_code',None) in ('drive_dry_run_planned','drive_dry_run_metadata_only'):return
+        if not _DRY_RUN:queue.fail(key,'drive_backup',exc,source,permanent=getattr(exc,'safe_code',None)=='drive_pdf_requires_privacy_review')
         report.inc('drive_backup_failed')
         report.warn('drive_backup_pending:'+getattr(exc,'safe_code',type(exc).__name__))
         # Avoid printing the same authentication error for every school record.

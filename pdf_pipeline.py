@@ -12,19 +12,23 @@ class InvalidPDF(ValueError):
         super().__init__(code);self.safe_code=code
 class UnsafeURL(InvalidPDF): pass
 
-def download(session,url,limit=MAX_BYTES,policy=allowed_url):
+def download(session,url,limit=MAX_BYTES,policy=allowed_url,expected_size=None,on_chunk=None):
     for _ in range(8):
         if not policy(url): raise UnsafeURL('attachment_host_not_approved')
-        with session.get(url,stream=True,timeout=(8,30),allow_redirects=False) as r:
+        with session.get(url,stream=True,timeout=(8,30),allow_redirects=False,**({'headers':{'Accept-Encoding':'identity'}} if expected_size is not None else {})) as r:
             if r.is_redirect:
                 url=urljoin(url,r.headers['Location']); continue
             r.raise_for_status()
             if r.status_code!=200: raise InvalidPDF('unexpected_http_status')
             if int(r.headers.get('Content-Length','0') or 0)>limit: raise InvalidPDF('attachment_size_limit')
+            if expected_size is not None and (int(r.headers.get('Content-Length','0') or 0)!=expected_size or r.headers.get('Content-Encoding','identity').lower()!='identity'):
+                raise InvalidPDF('drive_pdf_size_changed')
             data=bytearray()
             for chunk in r.iter_content(65536):
+                if on_chunk is not None:on_chunk(len(chunk))
                 data.extend(chunk)
                 if len(data)>limit: raise InvalidPDF('attachment_size_limit')
+            if expected_size is not None and len(data)!=expected_size:raise InvalidPDF('drive_pdf_size_changed')
             return url,bytes(data),r.headers.get('Content-Type','')
     raise UnsafeURL('redirect_limit')
 

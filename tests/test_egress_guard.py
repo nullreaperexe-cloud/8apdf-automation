@@ -23,7 +23,7 @@ class EgressGuardTests(unittest.TestCase):
             self.assertEqual(len(folders['PDFs']),0)
             with self.assertRaisesRegex(db.BackupError,'drive_pdf_requires_privacy_review'):
                 db.save_record('pdf',{**row,'pdf_url':'https://edusecure.org/b.pdf'},State(two))
-            self.assertEqual(download.call_count,2)
+            self.assertEqual(download.call_count,1)
     def test_privacy_backoff(self):
         with tempfile.TemporaryDirectory() as d:
             state=State(d);queue=Queue(state)
