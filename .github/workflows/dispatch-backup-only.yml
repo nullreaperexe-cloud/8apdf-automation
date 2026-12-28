@@ -1,0 +1,18 @@
+name: 8aPDF one-time live backup-only verification
+on:
+  push:
+    branches: [verify-live-backup-2026-12-28]
+    paths: ['.github/workflows/dispatch-backup-only.yml']
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    if: github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.ref == 'refs/heads/verify-live-backup-2026-12-28'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request exactly one backup-only cycle on tested main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run sync.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=drive-backup
