@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Dispatch approved read-only dry run
+      - name: Dispatch approved real Drive backup cycle
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run sync.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=drive-dry-run
+        run: gh workflow run sync.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=drive-backup
