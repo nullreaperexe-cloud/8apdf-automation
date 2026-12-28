@@ -193,6 +193,19 @@ def md5(data):return hashlib.md5(data).hexdigest()
 def find_file(rows,name,checksum=None):
     return next((r for r in rows if r.get('name')==name and r.get('id') and r.get('md5Checksum') and (checksum is None or r['md5Checksum']==checksum)),None)
 
+PRIVACY_REVIEW_COOLDOWN=7*24*60*60
+
+def pdf_source_fingerprint(record):
+    return sha(encoded({'url':record.get('pdf_url'),'checksum':record.get('file_checksum') or record.get('checksum') or record.get('sha256')}))
+
+def privacy_review_marker(record):
+    # Durable, content-addressed negative cache across ephemeral CI runners.
+    # Never store PDF text, URLs, names or student details in the marker.
+    fingerprint=pdf_source_fingerprint(record)
+    window=int(time.time()//PRIVACY_REVIEW_COOLDOWN)
+    payload=encoded({'reason':'drive_pdf_requires_privacy_review','fingerprint':fingerprint,'window':window})
+    return 'privacy-review-v1-'+fingerprint+'-'+str(window)+'.json',payload
+
 def save_record(kind,record,state,data=None,session=None):
     """Return True only if a missing backup needed repair; always verify remote existence."""
     row=safe_row(kind,record)
@@ -238,9 +251,20 @@ def save_record(kind,record,state,data=None,session=None):
         if binary and binary['id']==manifest.get('backup_pdf_id'):
             remember(name,payload,binary);return False
     # A deleted or absent binary/manifest is repaired using the original PDF, never AI.
-    if data is None:data=source_pdf(row,session)
+    review_name,review_payload=privacy_review_marker(record)
+    if data is None:
+        if find_file(index,review_name,md5(review_payload)):
+            raise BackupError('drive_pdf_requires_privacy_review')
+        data=source_pdf(row,session)
     digest=validate_pdf(data);evidence=pdf_text(data)
-    if not evidence.strip() or private(evidence):raise BackupError('drive_pdf_requires_privacy_review')
+    if not evidence.strip() or private(evidence):
+        try:
+            if not find_file(index,review_name,md5(review_payload)):
+                d.put(parent,review_name,review_payload,'application/json')
+        except (BackupError,requests.RequestException):
+            # Still retain local retry cooldown; never publish unreviewed bytes.
+            print('[DRIVE] Privacy cooldown marker not confirmed',flush=True)
+        raise BackupError('drive_pdf_requires_privacy_review')
     pdf_name=digest+'.pdf';pdf_checksum=md5(data)
     binary=find_file(pdf_index,pdf_name,pdf_checksum)
     if not binary:
@@ -283,7 +307,10 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
     if not ident:return
     key='drive-'+kind+'-'+sha(str(ident))
     pending=state.data['retry_queue'].get(key)
-    if pending and not force and pending.get('next_attempt',0)>time.time():return
+    source={'kind':kind,'record_id':ident}
+    if kind=='pdf':source['source_fingerprint']=pdf_source_fingerprint(record)
+    same_source=not pending or kind!='pdf' or pending.get('source',{}).get('source_fingerprint')==source['source_fingerprint']
+    if pending and same_source and data is None and not force and pending.get('next_attempt',0)>time.time():return
     try:
         report.inc('drive_records_checked')
         if save_record(kind,record,state,data,session):
@@ -294,7 +321,7 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
             print('    [SKIP] DRIVE | '+kind.upper()+' already present',flush=True)
         queue.clear(key)
     except Exception as exc:
-        queue.fail(key,'drive_backup',exc,{'kind':kind,'record_id':ident})
+        queue.fail(key,'drive_backup',exc,source)
         report.inc('drive_backup_failed')
         report.warn('drive_backup_pending:'+getattr(exc,'safe_code',type(exc).__name__))
         # Avoid printing the same authentication error for every school record.
