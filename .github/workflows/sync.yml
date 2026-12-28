@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Sync mode (audit is read-only)
+        description: Sync mode (drive-dry-run is read-only; drive-backup only copies to Drive)
         type: choice
-        options: [audit, normal, full, retry]
+        options: [audit, normal, full, retry, drive-dry-run, drive-backup]
         default: normal
   schedule:
     - cron: '2-59/5 * * * *'
@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      SYNC_MODE: ${{ inputs.mode || (vars.SYNC_ENABLE_PUBLISH != '0' && 'normal') || 'audit' }}
+      SYNC_MODE: ${{ inputs.mode || (github.event_name == 'push' && 'drive-dry-run') || (vars.SYNC_ENABLE_PUBLISH != '0' && 'normal') || 'audit' }}
       SYNC_ENABLE_PUBLISH: ${{ vars.SYNC_ENABLE_PUBLISH || '1' }}
       SYNC_VERBOSE: '1'
       PUBLIC_SAFE_LOGS: '1'
@@ -179,7 +179,7 @@ jobs:
         run: python -u worker_loop.py
       - name: Encrypt progress checkpoint
         id: seal
-        if: ${{ always() && !cancelled() && steps.checkpoint.outputs.enabled == 'true' }}
+        if: ${{ always() && !cancelled() && env.SYNC_MODE != 'drive-dry-run' && steps.checkpoint.outputs.enabled == 'true' }}
         env:
           SYNC_STATE_KEY: ${{ secrets.SYNC_STATE_KEY }}
         run: python sealed_state.py seal
@@ -204,7 +204,7 @@ jobs:
   successor:
     name: Hand Over to Next Worker
     needs: sync
-    if: ${{ success() && github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.repository_id == '1482458585' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.SYNC_ENABLE_PUBLISH != '0' && (inputs.mode == 'normal' || inputs.mode == '') }}
+    if: ${{ success() && github.repository == 'nullreaperexe-cloud/8apdf-automation' && github.repository_id == '1482458585' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.SYNC_ENABLE_PUBLISH != '0' && github.event_name != 'push' && (inputs.mode == 'normal' || inputs.mode == '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

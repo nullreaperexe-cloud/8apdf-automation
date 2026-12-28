@@ -258,7 +258,10 @@ def privacy_review_marker(record):
     payload=encoded({'reason':'drive_pdf_requires_privacy_review','record_hash':fingerprint})
     return 'privacy-review-v2-'+fingerprint+'.json',payload
 
+MANUAL_REVIEW_IDS=frozenset(('17896330-30fb-4ff1-a205-cd1f4a806b6b','afe49c4e-fa54-4b83-be70-9aa54f8250bb')) # Verified privacy-review flags, never automatically released.
+
 def review_pending(index,record):
+    if str(record.get('id')) in MANUAL_REVIEW_IDS:return True
     name,payload=privacy_review_marker(record)
     if find_file(index,name,md5(payload)):return True
     # Existing 7-day v1 markers remain manual holds, even after the old window.
@@ -385,7 +388,7 @@ def confirmed(kind,record,state,queue,report,data=None,session=None,force=False)
     source={'kind':kind,'record_id':ident}
     if kind=='pdf':source['source_fingerprint']=pdf_source_fingerprint(record)
     same_source=not pending or kind!='pdf' or pending.get('source',{}).get('source_fingerprint')==source['source_fingerprint']
-    if not _DRY_RUN and pending and same_source and pending.get('error_message')=='drive_pdf_requires_privacy_review':
+    if pending and pending.get('error_message')=='drive_pdf_requires_privacy_review':
         report.inc('drive_backup_failed');return
     if not _DRY_RUN and pending and same_source and data is None and not force and pending.get('next_attempt',0)>time.time():return
     try:

@@ -27,7 +27,7 @@ EXACT=frozenset((
     'SECTION unavailable: Dashboard',
 ))
 PATTERNS=tuple(re.compile(p) for p in (
-    r'========== 8aPDF SYNC \| (?:NORMAL|FULL|RETRY|AUDIT|DRIVE-DRY-RUN) \| (?:PUBLISH ON|READ ONLY) ==========',
+    r'========== 8aPDF SYNC \| (?:NORMAL|FULL|RETRY|AUDIT|DRIVE-DRY-RUN|DRIVE-BACKUP) \| (?:PUBLISH ON|READ ONLY) ==========',
     r'\[01\] Library connected \| PDFs \d{1,9} \| Announcements \d{1,9}',
     r'\[\d{1,9}\] Dashboard \| (?:\d{4}-\d{2}-\d{2}|unknown) \| opening message',
     r'Scan\s+\d{1,3}% \| \d{1,9} new cards \| \d{1,9} found',
@@ -43,7 +43,7 @@ PATTERNS=tuple(re.compile(p) for p in (
     r'\[DRIVE\] PDF bytes downloaded: \d{1,12} \| downloads \d{1,9} \| planned \d{1,9} \| planned bytes \d{1,12} \| guard stops \d{1,9} \| unknown version \d{1,9}',
     r'\[DRIVE\] Website inventory checked: \d{1,9}/\d{1,9} \| present \d{1,9} \| restored \d{1,9} \| pending \d{1,9}',
     r'Missing records \(audit\): \d{1,9}; Dashboard bottom confirmed: (?:True|False)',
-    r'Cycle: (?:normal|full|retry|audit|drive-dry-run) discovered \d{1,9} failures \d{1,9}',
+    r'Cycle: (?:normal|full|retry|audit|drive-dry-run|drive-backup) discovered \d{1,9} failures \d{1,9}',
 ))
 RETRY=re.compile(r'(\[RETRY\] (?:DRIVE|attachment link|PDF \d{1,9}/\d{1,9}|announcement|message|AI metadata) \| )(.+?)( \| retained for recovery)?')
 def safe_line(raw):

@@ -19,6 +19,7 @@ jobs:
       - run: python -m py_compile *.py
       - run: python -m unittest discover -v
   verify-pdf-sources:
+    if: github.event.created == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

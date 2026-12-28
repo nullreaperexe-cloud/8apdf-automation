@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 START_URL = 'https://edusecure.org/ManavMangal88/ParentApp/Dashboard.aspx'
 ROOT = Path(os.environ.get('SYNC_RUNTIME', '.runtime'))
 MODE = os.getenv('SYNC_MODE', 'audit')
-MODES = {'normal', 'full', 'retry', 'audit', 'drive-dry-run'}
+MODES = {'normal', 'full', 'retry', 'audit', 'drive-dry-run','drive-backup'}
 MAX_BYTES = int(os.getenv('MAX_PDF_BYTES', str(12*1024*1024)))
 RECOVERY_DAYS = int(os.getenv('RECOVERY_DAYS', '7'))
 ALLOWED_HOSTS = frozenset(x.strip().lower() for x in os.getenv('EDUSECURE_ALLOWED_HOSTS', 'edusecure.org,www.edusecure.org').split(',') if x.strip())
@@ -20,4 +20,4 @@ def allowed_url(url):
         return False
 
 def publishing(mode):
-    return mode not in ('audit','drive-dry-run') and os.getenv('SYNC_ENABLE_PUBLISH') == '1'
+    return mode not in ('audit','drive-dry-run','drive-backup') and os.getenv('SYNC_ENABLE_PUBLISH') == '1'
